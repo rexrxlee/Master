@@ -48,13 +48,13 @@ function goalTimelineEnd(model) {
 }
 function goalChartRows(model,end){
   return model.goalState.flatMap((g,i)=>g.insuranceMilestones&&model.insuranceYearRows
-    ? model.insuranceYearRows.filter(row=>row.deadlineMo<=end||row.initialSaved>.005||row.allocation.slice(0,end+1).some(v=>v>.005))
-    : [{...g,allocation:model.allocationData?.[i]||[]}]);
+    ? model.insuranceYearRows.filter(row=>row.deadlineMo<=end||row.initialSaved>.005||row.allocation.slice(0,end+1).some(v=>v>.005)).map(row=>({...row,group:goalDisplayGroup(g,i)}))
+    : [{...g,group:goalDisplayGroup(g,i),allocation:model.allocationData?.[i]||[]}]).sort((a,b)=>(a.group==='Needs'?0:1)-(b.group==='Needs'?0:1));
 }
 function goalForecastChart(model, axisEnd=null) {
   const end=axisEnd||goalTimelineEnd(model), cell=104, left=218;
   const chartRows=goalChartRows(model,end);
-  const width=left+(end+1)*cell+12,height=100+chartRows.length*54;
+  const width=left+(end+1)*cell+12,height=100+chartRows.length*54+new Set(chartRows.map(g=>g.group)).size*30;
   const money=v=>escapeHtml(formatCurrency(v));
   const opening=g=>g.insuranceMilestones?g.insuranceMilestones.reduce((sum,m)=>sum+(m.initialSaved||0),0):Number(g.initialSaved||0);
   const amounts=chartRows.map((g,i)=>Array.from({length:end+1},(_,m)=>Math.round((Math.max(0,g.allocation?.[m]||0)+(m===0?opening(g):0))*100)));
@@ -64,8 +64,14 @@ function goalForecastChart(model, axisEnd=null) {
     const x=left+m*cell,total=amounts.reduce((sum,row)=>sum+row[m],0)/100;
     svg+=`<text x="${x+cell/2}" y="25" text-anchor="middle">${escapeHtml(model.monthLabel(m,true))}</text><text x="${x+cell/2}" y="48" text-anchor="middle" style="font-weight:700;fill:#18786b">${money(total)}</text><line x1="${x}" x2="${x}" y1="58" y2="${height-15}" stroke="#e1e9e7"/>`;
   }
+  let previousGroup=null,groupOffset=0;
   chartRows.forEach((g,i)=>{
-    const y=70+i*54,done=g.completedAt,deadline=g.deadlineMo;
+    if(g.group!==previousGroup){
+      const headerY=70+i*54+groupOffset;
+      svg+=`<rect x="0" y="${headerY-10}" width="${width}" height="24" rx="4" fill="${g.group==='Needs'?'#e7f1ed':'#f0eef7'}"/><text x="8" y="${headerY+6}" style="font-weight:700;fill:#294b43">${g.group}</text>`;
+      groupOffset+=30;previousGroup=g.group;
+    }
+    const y=70+i*54+groupOffset,done=g.completedAt,deadline=g.deadlineMo;
     const late=done===null||(deadline!==null&&done>deadline)||g.insuranceMilestones?.some(m=>m.inRange&&m.gap>.005),color=late?'#b9514e':'#18786b';
     const initial=g.insuranceMilestones?g.insuranceMilestones.reduce((sum,m)=>sum+(m.initialSaved||0),0):g.initialSaved;
     svg+=`<text x="8" y="${y+16}">${escapeHtml(g.name)}</text><text x="8" y="${y+37}" style="font-size:10px">${escapeHtml(g.insuranceMilestones?goalScenarioOutcome(g,i,model).label:goalTiming(g,model))}</text>`;
@@ -98,12 +104,12 @@ function goalScenarioHTML(result,baseline,delta) {
   const notes=[];
   if(result.cashGap>.005)notes.push(formatCurrency(result.cashGap)+' cash requirement not covered');
   if(result.carryGap>.005)notes.push('Monthly cash shortfall reaches '+formatCurrency(result.carryGap));
-  const rows=model.goalState.map((g,i)=>{
+  const rows=goalGroupedTableBodies(model.goalState.map((g,i)=>({g,i})),({g,i})=>{
     const outcome=goalScenarioOutcome(g,i,model),old=baseline.goalState[i]?.completedAt,now=g.completedAt;
     const change=old===now?'No timing change':old===null&&now!==null?'Now forecast to finish':now===null?'No longer forecast to finish':Math.abs(old-now)+' month'+(Math.abs(old-now)===1?'':'s')+(now<old?' earlier':' later')+' than original';
     return `<tr><th scope="row">${escapeHtml(g.name)}</th><td><span class="gi-outcome gi-${outcome.tone}">${escapeHtml(outcome.label)}</span><small>${escapeHtml(outcome.detail)}</small></td><td>${escapeHtml(change)}</td></tr>`;
-  }).join('');
-  return `<div class="gi-result-head ${result.ok?'gi-result-ok':'gi-result-alert'}"><strong>${title}</strong><span>${delta===0?'Original plan':delta>0?formatCurrency(delta)+' added':formatCurrency(-delta)+' removed'} · temporary preview</span>${notes.length?'<p>'+escapeHtml(notes.join('. '))+'</p>':''}</div><div class="gc-table-wrap"><table class="gi-table gi-outcomes"><thead><tr><th>Goal</th><th>Result at target</th><th>Change from original</th></tr></thead><tbody>${rows}</tbody></table></div><p class="gc-note">Targets include buffers. Insurance checks every funding deadline, including later renewals. Pending claims must arrive before their goal deadlines. Future income and spending remain estimates.</p>`;
+  });
+  return `<div class="gi-result-head ${result.ok?'gi-result-ok':'gi-result-alert'}"><strong>${title}</strong><span>${delta===0?'Original plan':delta>0?formatCurrency(delta)+' added':formatCurrency(-delta)+' removed'} · temporary preview</span>${notes.length?'<p>'+escapeHtml(notes.join('. '))+'</p>':''}</div><div class="gc-table-wrap"><table class="gi-table gi-outcomes"><thead><tr><th>Goal</th><th>Result at target</th><th>Change from original</th></tr></thead>${rows}</table></div><p class="gc-note">Targets include buffers. Insurance checks every funding deadline, including later renewals. Pending claims must arrive before their goal deadlines. Future income and spending remain estimates.</p>`;
 }
 function setupGoalSandbox(model) {
   const slider=document.getElementById('giCashSlider'), output=document.getElementById('giCashValue'), chart=document.getElementById('giTimeline'), status=document.getElementById('giScenarioStatus');
@@ -139,6 +145,6 @@ function renderGoalInsights(model) {
   const host=document.getElementById('goalInsights');if(!host)return;
   const room=goalSpendingRoom();
   const rows=model.goalState.map((g,i)=>({g,i,room:goalSpendingRoom(i)}));
-  host.innerHTML=`<section class="gc-panel gi-home"><div class="gc-section-head"><div><h2>Your goal forecast</h2><p>When each goal could be funded—and what flexibility remains today.</p></div></div><div class="gi-takeaway"><div><span>Estimated spending room today</span><strong>${formatCurrency(room)}</strong></div><p>${room>0?'The forecast can absorb this one-time spend while still meeting all checked goal targets, buffers and insurance funding dates.':'No spending room is confirmed under the current plan. Check shortfalls, missing deadlines and near-term cash needs.'}<br><b>This is conditional on forecast income and spending. Spending it reduces your safety margin.</b></p></div><div class="gi-sandbox"><div class="gi-slider-head"><label for="giCashSlider">Try a one-time cash change</label><output id="giCashValue" for="giCashSlider">No change</output><button type="button" id="giCashReset">Reset</button></div><input id="giCashSlider" type="range" aria-describedby="giSliderHelp giScenarioStatus"><div class="gi-slider-ends"><span>Remove money</span><span>Add money</span></div><p id="giSliderHelp" class="gc-note">Preview only—never saved. Changes total cash available for goals today. Added money follows your funding priorities; removal uses unassigned cash first, then reverses funding priority. The results immediately below and chart update live. Spending-room estimates further down remain the original plan.</p><p id="giScenarioStatus" role="status" aria-live="polite">Current plan · no hypothetical cash change.</p><div id="giScenarioOutcomes"></div></div><div id="giTimeline">${goalForecastChart(model)}</div><div class="gc-table-wrap"><table class="gi-table"><thead><tr><th>Goal</th><th>Projected fully funded</th><th>Could spend from this assignment</th></tr></thead><tbody>${rows.map(({g,i,room})=>`<tr><td>${escapeHtml(g.name)}</td><td>${escapeHtml(goalTiming(g,model))}${g.insuranceMilestones?'<small>Next premiums; each earlier deadline is also checked</small>':''}</td><td><b>${formatCurrency(room)}</b><small>of ${formatCurrency(goalAssignmentFunding()[i]?.cash||0)} cash-backed assignment</small></td></tr>`).join('')}</tbody></table></div><p class="gc-note"><b>Individual amounts are alternatives, not additive.</b> Each tests spending from that goal alone while protecting every goal. The headline tests one combined withdrawal. These are extra purchases, not payments already included in a goal’s target. Nothing is withdrawn or saved automatically.</p></section>`;
+  host.innerHTML=`<section class="gc-panel gi-home"><div class="gc-section-head"><div><h2>Your goal forecast</h2><p>When each goal could be funded—and what flexibility remains today.</p></div></div><div class="gi-takeaway"><div><span>Estimated spending room today</span><strong>${formatCurrency(room)}</strong></div><p>${room>0?'The forecast can absorb this one-time spend while still meeting all checked goal targets, buffers and insurance funding dates.':'No spending room is confirmed under the current plan. Check shortfalls, missing deadlines and near-term cash needs.'}<br><b>This is conditional on forecast income and spending. Spending it reduces your safety margin.</b></p></div><div class="gi-sandbox"><div class="gi-slider-head"><label for="giCashSlider">Try a one-time cash change</label><output id="giCashValue" for="giCashSlider">No change</output><button type="button" id="giCashReset">Reset</button></div><input id="giCashSlider" type="range" aria-describedby="giSliderHelp giScenarioStatus"><div class="gi-slider-ends"><span>Remove money</span><span>Add money</span></div><p id="giSliderHelp" class="gc-note">Preview only—never saved. Changes total cash available for goals today. Added money follows your funding priorities; removal uses unassigned cash first, then reverses funding priority. The results immediately below and chart update live. Spending-room estimates further down remain the original plan.</p><p id="giScenarioStatus" role="status" aria-live="polite">Current plan · no hypothetical cash change.</p><div id="giScenarioOutcomes"></div></div><div id="giTimeline">${goalForecastChart(model)}</div><div class="gc-table-wrap"><table class="gi-table"><thead><tr><th>Goal</th><th>Projected fully funded</th><th>Could spend from this assignment</th></tr></thead>${goalGroupedTableBodies(rows,({g,i,room})=>`<tr><td>${escapeHtml(g.name)}</td><td>${escapeHtml(goalTiming(g,model))}${g.insuranceMilestones?'<small>Next premiums; each earlier deadline is also checked</small>':''}</td><td><b>${formatCurrency(room)}</b><small>of ${formatCurrency(goalAssignmentFunding()[i]?.cash||0)} cash-backed assignment</small></td></tr>`)}</table></div><p class="gc-note"><b>Individual amounts are alternatives, not additive.</b> Each tests spending from that goal alone while protecting every goal. The headline tests one combined withdrawal. These are extra purchases, not payments already included in a goal’s target. Nothing is withdrawn or saved automatically.</p></section>`;
   setupGoalSandbox(model);
 }
