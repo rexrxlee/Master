@@ -8,6 +8,22 @@ function switchGoalView(view) {
   document.querySelectorAll('[data-goal-view]').forEach(el => { el.hidden = el.dataset.goalView !== view; });
   document.querySelectorAll('[data-goal-tab]').forEach(el => { el.setAttribute('aria-selected',String(el.dataset.goalTab === view)); });
 }
+function goalDisplayGroup(goal,index){
+  const group=goal.group || goalsData[index]?.group;
+  return group==='Needs'?'Needs':group==='Wants'?'Wants':/tax|insurance|emergency/i.test(goal.name||'')?'Needs':'Wants';
+}
+function goalGroupedTableBodies(entries,render){
+  return ['Needs','Wants'].map(group=>{
+    const members=entries.filter(({g,i})=>goalDisplayGroup(g,i)===group);
+    return members.length?`<tbody aria-label="${group}"><tr class="gc-group-row"><th colspan="3" scope="rowgroup">${group}<small>${group==='Needs'?'Essential goals':'Lifestyle & optional goals'}</small></th></tr>${members.map(render).join('')}</tbody>`:'';
+  }).join('');
+}
+function clarityGroupedGoalCards(){
+  return ['Needs','Wants'].map(group=>{
+    const members=goalsData.map((g,i)=>({g,i})).filter(({g,i})=>goalDisplayGroup(g,i)===group);
+    return members.length?`<section class="gc-goal-section" aria-label="${group} goals"><h3>${group}<small>${group==='Needs'?'Essential goals':'Lifestyle & optional goals'}</small></h3><div class="gc-goal-grid">${members.map(({g,i})=>clarityGoalCard(g,i)).join('')}</div></section>`:'';
+  }).join('')||'<p>No goals yet. Add one in Settings.</p>';
+}
 function clarityCash(dep) {
   const assigned = compactMoney(goalsData.reduce((s,g)=>s+Math.max(0,+g.manualSaved||0),0));
   return {assigned,free:compactMoney(goalAssignableFunds(dep)-assigned),reserved:compactMoney(ccOwed+dep.remainingBudget+dep.futureSalaryHold+(dep.futureSalaryGoalBucketTotal||0))};
@@ -64,7 +80,7 @@ function renderClarityPage() {
   const today=toDateInputValue(new Date());
   const container=document.getElementById('goalsContainer');
   container.innerHTML=`<nav class="gc-tabs" aria-label="Goal views"><button data-goal-tab="overview" onclick="switchGoalView('overview')">Overview</button><button data-goal-tab="monthly" onclick="switchGoalView('monthly')">Monthly plan</button><button data-goal-tab="settings" onclick="switchGoalView('settings')">Settings</button></nav>
-  <div data-goal-view="overview"><div id="compactGoalSummary"></div><div id="gcOverall" aria-live="polite"></div><div id="goalInsights"></div><div class="gc-section-head"><div><h2>Your goals</h2><p>Assigned cash + claims and projected funding are shown separately.</p></div><button class="btn-primary" onclick="compactSmartAssign()">Suggest assignments</button></div><div id="compactAssignTotal" class="gc-note"></div><div class="gc-goal-grid" id="compactGoalRows">${goalsData.map(clarityGoalCard).join('')||'<p>No goals yet. Add one in Settings.</p>'}</div></div>
+  <div data-goal-view="overview"><div id="compactGoalSummary"></div><div id="gcOverall" aria-live="polite"></div><div id="goalInsights"></div><div class="gc-section-head"><div><h2>Your goals</h2><p>Assigned cash + claims and projected funding are shown separately.</p></div><button class="btn-primary" onclick="compactSmartAssign()">Suggest assignments</button></div><div id="compactAssignTotal" class="gc-note"></div><div id="compactGoalRows">${clarityGroupedGoalCards()}</div></div>
   <div data-goal-view="monthly" hidden><section class="gc-panel"><div class="gc-section-head"><div><h2>Where each month’s money goes</h2><p>Today is a proposed allocation of existing cash. Later months are forecasts.</p></div><label>Show<select id="gcHorizon" onchange="renderClarityMonthly(goalClarityModel)"><option value="12">12 months</option><option value="24">24 months</option><option value="60">Full forecast</option></select></label></div><div id="compactGoalTimeline"></div></section></div>
   <div data-goal-view="settings" hidden><section class="gc-panel"><h2>Funding accounts</h2><p>Only selected savings accounts fund this plan.</p><div class="cg-accounts">${allAccounts.filter(a=>a.type==='Savings').map(a=>`<label><input type="checkbox" value="${escapeHtml(a.name)}" ${goalSavingsAccts.includes(a.name)?'checked':''} onchange="toggleGoalAccount(this)">${escapeHtml(a.name)} <strong>${formatCurrency(savingsBalances[a.name]||0)}</strong></label>`).join('')}</div></section>
   <section class="gc-panel"><h2>Forecast adjustments</h2><p>Expected bonuses and changes to future saving capacity. Pending claims are not automatically included.</p><div id="compactAdjustments"></div></section>
