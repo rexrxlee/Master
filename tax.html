@@ -59,27 +59,14 @@
     <section id="taxHistory"></section>
 
     <section id="propertyTax">
-      <h2>Property Tax — HDB / BTO</h2>
-      <p>Estimate your owner-occupied HDB tax using IRAS Annual Value (AV), not your flat purchase price. Look up your AV in myTax Portal → View Property Summary. Flat size alone cannot determine your bill.</p>
-      <p><a href="https://www.iras.gov.sg/taxes/property-tax/property-owners/information-for-hdb-flat-owners" target="_blank" rel="noopener">IRAS HDB guide and calculator</a> · <a href="https://www.iras.gov.sg/taxes/property-tax/property-owners/property-tax-reliefs/lower-property-tax-rates-for-owner-occupied-residential-properties" target="_blank" rel="noopener">Official rates</a> · <a href="https://www.iras.gov.sg/taxes/property-tax/property-owners/2026-property-tax-bill" target="_blank" rel="noopener">2026 rebate</a></p>
-      <p>Rules checked 28 Oct 2026. Full-year owner-occupied HDB estimate: 2026 includes the 15% rebate. Later years use current rates with no assumed rebate. Enter the actual net bill for first-year partial periods, adjustments, or other occupancy types.</p>
+      <h2>Property tax</h2>
       <p id="ptMessage" role="status">Loading property tax…</p>
       <form id="ptForm" hidden>
-        <div class="tax-grid">
-          <label>Property tax year<input id="ptYear" type="number" min="2026" max="2100" required></label>
-          <label>Annual Value (SGD)<input id="ptAV" type="number" min="0" step="0.01"></label>
-          <label>Actual net bill amount (optional, SGD)<input id="ptActual" type="number" min="0" step="0.01"><small>Overrides the estimate. Already includes rebates; they will not be deducted again.</small></label>
-          <label>Linked goal<select id="ptGoal"></select></label>
-          <label>Deadline from bill (optional)<input id="ptDue" type="date"></label>
-        </div>
-        <label class="tax-check"><input id="ptOwner" type="checkbox" checked> I own and live in this HDB flat</label>
-        <label class="tax-check"><input id="ptFirst" type="checkbox"> First BTO bill / other notice — use its actual deadline</label>
-        <p>Annual bills are normally due 31 January. A first BTO bill starts from possession; its deadline comes from the notice. An overdue saved bill stays overdue until marked paid. For GIRO, this goal reserves the full annual amount; record instalments separately.</p>
-        <p><a href="https://www.iras.gov.sg/taxes/property-tax/property-owners/payments" target="_blank" rel="noopener">IRAS payment deadlines</a></p>
-        <div id="ptResult" class="tax-result" aria-live="polite"></div>
-        <label class="tax-check"><input id="ptPaid" type="checkbox"> Fully paid (or confirmed no tax payable) — open next year's goal</label>
-        <p>Payment status only, like Personal Tax: record payments once in Transactions. Rollover clears this year's saved allocation and actual bill, retains AV for a new estimate, and does not repeat the 2026 rebate.</p>
-        <button type="submit">Save Property Tax &amp; update goal</button>
+        <p id="ptCycle"></p>
+        <label>Annual bill (SGD)<input id="ptActual" type="number" min="0.01" step="0.01" required></label>
+        <button type="submit">Save annual goal</button>
+        <label>Pay from<select id="ptAccount"></select></label>
+        <button type="submit" id="ptPay">Record payment</button>
       </form>
       <button type="button" onclick="loadPropertyTax()">Reload Property Tax</button>
       <div id="ptHistory"></div>
@@ -92,6 +79,6 @@
     function initGlobalNav() { const saved = localStorage.getItem('fintrackNavHidden'); applyGlobalNav(saved === 'true' || (saved === null && innerWidth <= 768)); }
   </script>
   <script src="config.js"></script><script src="onedrive.js?v=verified-reads-1"></script>
-  <script src="tax-engine.js?v=tax-2"></script><script src="tax-storage.js?v=tax-2"></script><script src="tax.js?v=tax-2"></script><script src="property-tax-engine.js?v=1"></script><script src="property-tax-storage.js?v=1"></script><script src="property-tax.js?v=1"></script><script src="ui.js"></script>
+  <script src="tax-engine.js?v=tax-2"></script><script src="tax-storage.js?v=tax-2"></script><script src="tax.js?v=tax-2"></script><script src="property-tax-engine.js?v=1"></script><script src="property-tax-storage.js?v=2"></script><script src="property-tax.js?v=2"></script><script src="ui.js"></script>
 </body>
 </html>
