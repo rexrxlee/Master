@@ -185,8 +185,8 @@ function addSavedRowsToPage(rows, firstExcelRow) {
 // ── Read helpers ──────────────────────────────────────────────────────────────
 function readCategories(sheet) {
   const map = {};
-  // Match Budget's 15 bill slots (A2:B16) and 12 monthly expense slots (F2:G13).
-  const billsRows = XLSX.utils.sheet_to_json(sheet, { header: 1, range: "A2:A16", blankrows: false });
+  // Match Budget's 20 bill slots (A2:B21) and 12 monthly expense slots (F2:G13).
+  const billsRows = XLSX.utils.sheet_to_json(sheet, { header: 1, range: "A2:A21", blankrows: false });
   const monthlyRows = XLSX.utils.sheet_to_json(sheet, { header: 1, range: "F2:F13", blankrows: false });
 
   map["Bills"] = billsRows.map(r => String(r[0] ?? "").trim()).filter(Boolean);
