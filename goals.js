@@ -252,7 +252,7 @@ async function refreshGoalBudgetMetadataFromExcel() {
 }
 
 function refreshGoalBudgetSummaryFromSheet(budgetSheet) {
-  const billsRows = readBudgetSection(budgetSheet, "A2:B16", "Bills");
+  const billsRows = readBudgetSection(budgetSheet, "A2:B21", "Bills");
   const monthlyRows = readBudgetSection(budgetSheet, "F2:G13", "Monthly Expenses");
   budgetSummary.billsTotal = billsRows.reduce((s,r)=>s+r.allocated,0);
   budgetSummary.monthlyTotal = monthlyRows.reduce((s,r)=>s+r.allocated,0);
