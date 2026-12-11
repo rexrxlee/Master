@@ -969,7 +969,7 @@ function initGlobalNav(){const saved=localStorage.getItem("fintrackNavHidden");a
   <script src="onedrive.js?v=verified-reads-1"></script>
   <script src="business.js"></script>
   <script src="cash-rules.js?v=month-overrides-1"></script>
-  <script src="budget.js?v=month-overrides-1"></script>
+  <script src="budget.js?v=bills-20-1"></script>
   <script>
     // Adapters so the inline buttons work with per-section inputs
     function addBudgetItemFor(type) {
@@ -978,7 +978,7 @@ function initGlobalNav(){const saved=localStorage.getItem("fintrackNavHidden");a
       const allocated = Number(document.getElementById(prefix + 'AllocatedInput').value);
       if (!category || isNaN(allocated)) { alert('Please enter Sub Category and Allocated.'); return; }
       const list = type === 'Bills' ? billsBudget : monthlyBudget;
-      const maxRows = type === 'Bills' ? 15 : 12;
+      const maxRows = type === 'Bills' ? 20 : 12;
       if (list.length >= maxRows) { alert(`Maximum ${maxRows} rows allowed.`); return; }
       list.push({ type, category, allocated });
       document.getElementById(prefix + 'SubCategoryInput').value = '';
