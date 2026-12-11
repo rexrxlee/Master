@@ -34,7 +34,7 @@ async function loadBudgetPage(forceRefresh = false) {
     if (!budgetSheet)      throw new Error("Sheet not found: " + BUDGET_SHEET);
 
     budgetTransactions = readTransactionSheet(transactionSheet);
-    billsBudget        = readBudgetSection(budgetSheet, "A2:B16", "Bills");
+    billsBudget        = readBudgetSection(budgetSheet, "A2:B21", "Bills");
     monthlyBudget      = readBudgetSection(budgetSheet, "F2:G13", "Monthly Expenses");
     applyBudgetFundingMap(budgetSheet);
     extraAllowanceAccounts = parsePipeList(budgetSheet["AI2"]?.v);
@@ -201,7 +201,7 @@ function addBudgetItem() {
   if (!category || isNaN(allocated)) { alert("Please enter Sub Category and Allocated."); return; }
 
   const list = type === "Bills" ? billsBudget : monthlyBudget;
-  const maxRows = type === "Bills" ? 15 : 12;
+  const maxRows = type === "Bills" ? 20 : 12;
   if (list.length >= maxRows) { alert(`Maximum ${maxRows} rows allowed for this section.`); return; }
 
   list.push({ type, category, allocated, fundingAccount: "", endDate: "" });
@@ -995,7 +995,7 @@ async function saveBudgetSetupToExcel(options = {}) {
     log("Saving Budget Setup to Excel...");
     const savedRevision=budgetEditRevision;
     const snapshot=[
-      {sheetName:'Budget Setup',rangeAddress:'A2:B16',values:buildSaveValues(billsBudget,15)},
+      {sheetName:'Budget Setup',rangeAddress:'A2:B21',values:buildSaveValues(billsBudget,20)},
       {sheetName:'Budget Setup',rangeAddress:'F2:G13',values:buildSaveValues(monthlyBudget,12)},
       {sheetName:'Budget Setup',rangeAddress:'AE2:AE2',values:[[JSON.stringify(buildBudgetFundingMap())]]},
       {sheetName:'Budget Setup',rangeAddress:'AI2:AI2',values:[[extraAllowanceAccounts.join('|')]]}
