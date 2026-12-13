@@ -278,6 +278,7 @@ function readGoalsFromSheet(sheet) {
     name:        String(row[0] ?? "").trim(),
     insuranceManaged: !!goalsInsuranceState.linkedName && String(row[0] ?? "").trim() === goalsInsuranceState.linkedName,
     propertyTaxManaged: !!propertyTax?.linkedName && String(row[0]??'').trim()===propertyTax.linkedName,
+    propertyTaxAnnual: !!propertyTax?.annualDecember && !!propertyTax.linkedName && String(row[0]??'').trim()===propertyTax.linkedName,
     taxManaged:  !!tax?.linkedName && String(row[0] ?? '').trim() === tax.linkedName,
     group:       groups[String(row[0] ?? "").trim()] === "Wants" ? "Wants" : groups[String(row[0] ?? "").trim()] === "Needs" ? "Needs" : (/tax|insurance|emergency/i.test(String(row[0] ?? "")) ? "Needs" : "Wants"),
     target:      row[0] === goalsInsuranceState.linkedName ? FinInsurance.plan(goalsInsuranceState).amount : Number(row[1] ?? 0) || 0,
@@ -2216,60 +2217,78 @@ function renderPlannedSavingsSchedule(monthCount = 12) {
     </span>`;
   }).join("");
 }
-// Expand insurance into dated funding milestones for the SAME priority allocator,
-// then fold them back into one visible goal. Future renewals have their own money;
-// an allocation for one premium can never satisfy another premium as well.
+// Recurring bills share the same allocator, but only payments in the next
+// rolling 24 months are projected. Never change the stored renewal schedules.
 function buildGoalProjectionModel(minMonths = 18, maxMonths = 48) {
   const original=goalsData;
-  const insuranceIndex=original.findIndex(g=>g.insuranceManaged);
-  if(insuranceIndex<0||!goalsInsuranceState?.linkedName)return buildSingleDeadlineGoalProjectionModel(minMonths,maxMonths);
-  const now=FinInsurance.today(),d=new Date(now+'T12:00:00Z');
-  const until=new Date(Date.UTC(d.getUTCFullYear(),d.getUTCMonth()+maxMonths+2,0)).toISOString().slice(0,10);
-  const stages=FinInsurance.schedule(goalsInsuranceState,until,now);
-  if(!stages.length)return buildSingleDeadlineGoalProjectionModel(minMonths,maxMonths);
+  if(!original.some(g=>g.insuranceManaged&&goalsInsuranceState?.linkedName||g.propertyTaxAnnual&&g.endDate&&g.target>0))return buildSingleDeadlineGoalProjectionModel(minMonths,maxMonths);
+  const now=FinInsurance.today();
+  const until=FinInsurance.year(FinInsurance.year(now));
+  const cutoffMo=(+until.slice(0,4)-+now.slice(0,4))*12+(+until.slice(5,7)-+now.slice(5,7));
+  const schedules=new Map();
+  original.forEach((g,gi)=>{
+    if(g.insuranceManaged&&goalsInsuranceState?.linkedName){
+      schedules.set(gi,FinInsurance.schedule(goalsInsuranceState,until,now));
+    }else if(g.propertyTaxAnnual&&g.endDate&&g.target>0){
+      const stages=[];
+      let due=g.endDate, start=now;
+      while(due<=until){
+        stages.push({fundBy:due,start,amount:g.target,current:stages.length===0,paymentYear:due.slice(0,4),events:[{due,amount:g.target}]});
+        start=new Date(Date.parse(due+'T12:00:00Z')+86400000).toISOString().slice(0,10);
+        due=FinInsurance.year(due);
+      }
+      schedules.set(gi,stages);
+    }
+  });
+  if(!schedules.size)return buildSingleDeadlineGoalProjectionModel(minMonths,maxMonths);
   const expanded=[],mapping=original.map(()=>[]),stageByIndex=new Map();
   original.forEach((g,gi)=>{
-    if(gi!==insuranceIndex){mapping[gi].push(expanded.length);expanded.push(g);return;}
+    if(!schedules.has(gi)){mapping[gi].push(expanded.length);expanded.push(g);return;}
     let saved=Math.max(0,+g.manualSaved||0);
-    stages.forEach((stage,i)=>{
+    const stages=schedules.get(gi);
+    // Keep the parent's cash assignment accounted for even when no payment
+    // falls inside the horizon; the placeholder has no bill or funding target.
+    const entries=stages.length?stages:[{fundBy:until,start:now,amount:0,current:true,excluded:true}];
+    entries.forEach((stage,i)=>{
       const assigned=Math.min(saved,stage.amount);saved=Math.max(0,saved-assigned);
       const idx=expanded.length;mapping[gi].push(idx);stageByIndex.set(idx,stage);
-      expanded.push({...g,name:'\u001finsurance:'+i,insuranceParent:g.name,insuranceManaged:false,target:stage.amount,manualSaved:assigned,monthlyAlloc:0,goalBuffer:0,startDate:stage.start,endDate:stage.fundBy});
+      expanded.push({...g,name:'\u001frecurring:'+gi+':'+i,recurringParent:g.name,recurringCutoffMo:cutoffMo,insuranceManaged:false,target:stage.amount,manualSaved:assigned,monthlyAlloc:0,goalBuffer:0,startDate:stage.start,endDate:stage.fundBy});
     });
-    // Preserve any unallocated excess in today's cash accounting.
     if(saved>0)expanded[mapping[gi][0]].manualSaved+=saved;
   });
   let model;
   try {goalsData=expanded;model=buildSingleDeadlineGoalProjectionModel(minMonths,maxMonths);}
   finally {goalsData=original;}
   const sumSeries=(indices,key)=>Array.from({length:model.MONTHS},(_,m)=>indices.reduce((s,i)=>s+(model[key][i]?.[m]||0),0));
-  const milestones=mapping[insuranceIndex].map(i=>{
-    const stage=stageByIndex.get(i),state=model.goalState[i],deadline=state.deadlineMo;
-    const month=Math.min(model.MONTHS-1,Math.max(0,deadline??0));
-    return {...stage,deadlineMo:deadline,projected:model.progressDollars[i][month],gap:Math.max(0,stage.amount-model.progressDollars[i][month]),initialSaved:Math.min(state.initialSaved,stage.amount),completedAt:state.completedAt,inRange:deadline<model.MONTHS};
-  });
-  const currentIndices=mapping[insuranceIndex].filter(i=>stageByIndex.get(i).current);
-  const currentMilestones=milestones.filter(x=>x.current),currentTarget=currentMilestones.reduce((s,x)=>s+x.amount,0);
-  const currentProgress=sumSeries(currentIndices,'progressDollars');
-  const currentBase=sumSeries(currentIndices,'allocationBaseData'),currentAdjustments=sumSeries(currentIndices,'allocationCashflowData');
-  const completion=currentProgress.findIndex(x=>x>=currentTarget-0.005);
-  const summed={...model};
+  const summed={...model,recurringForecastUntil:until,recurringYearRows:{}};
   for(const key of ['allocationData','allocationBaseData','allocationCashflowData','requiredMonthlyData'])summed[key]=mapping.map(indices=>sumSeries(indices,key));
-  summed.progressDollars=mapping.map((indices,gi)=>gi===insuranceIndex?currentProgress:sumSeries(indices,'progressDollars'));
+  summed.progressDollars=mapping.map((indices,gi)=>sumSeries(schedules.has(gi)?indices.filter(i=>stageByIndex.get(i).current):indices,'progressDollars'));
   summed.goalState=mapping.map((indices,gi)=>{
-    if(gi!==insuranceIndex)return {...model.goalState[indices[0]],idx:gi};
-    const states=currentIndices.map(i=>model.goalState[i]);
-    return {...states[0],idx:gi,name:original[gi].name,baseTarget:currentTarget,effectiveTarget:currentTarget,initialSaved:states.reduce((s,x)=>s+Math.min(x.initialSaved,x.baseTarget),0),saved:currentProgress.at(-1),deadlineMo:Math.max(...states.map(x=>x.deadlineMo)),startMo:0,completedAt:completion<0?null:completion,baseCompletedAt:completion<0?null:completion,insuranceCurrentBase:currentBase,insuranceCurrentAdjustments:currentAdjustments,insuranceMilestones:milestones,insuranceUnverified:milestones.some(x=>x.current&&!x.inRange),insuranceGap:milestones.filter(x=>x.inRange).reduce((s,x)=>s+x.gap,0),plannedTotal:summed.allocationData[gi].reduce((s,x)=>s+x,0)};
-  });
-  const yearGroups=new Map();
-  for(const i of mapping[insuranceIndex]){
-    const year=stageByIndex.get(i).paymentYear || stageByIndex.get(i).events[0].due.slice(0,4);
-    if(!yearGroups.has(year))yearGroups.set(year,[]);yearGroups.get(year).push(i);
-  }
-  summed.insuranceYearRows=[...yearGroups].map(([year,indices])=>{
-    const states=indices.map(i=>model.goalState[i]);
-    const checks=milestones.filter(m=>(m.paymentYear||m.events[0].due.slice(0,4))===year);
-    return {name:original[insuranceIndex].name+' '+year,paymentYear:year,initialSaved:states.reduce((s,g)=>s+g.initialSaved,0),effectiveTarget:states.reduce((s,g)=>s+g.effectiveTarget,0),deadlineMo:Math.max(...states.map(g=>g.deadlineMo)),completedAt:states.every(g=>g.completedAt!==null)?Math.max(...states.map(g=>g.completedAt)):null,insuranceMilestones:checks,allocation:sumSeries(indices,'allocationData')};
+    if(!schedules.has(gi))return {...model.goalState[indices[0]],idx:gi};
+    const g=original[gi],currentIndices=indices.filter(i=>stageByIndex.get(i).current),states=currentIndices.map(i=>model.goalState[i]);
+    const milestones=indices.filter(i=>!stageByIndex.get(i).excluded).map(i=>{
+      const stage=stageByIndex.get(i),state=model.goalState[i],deadline=state.deadlineMo;
+      const month=Math.min(model.MONTHS-1,Math.max(0,deadline??0));
+      return {...stage,deadlineMo:deadline,projected:model.progressDollars[i][month],gap:Math.max(0,stage.amount-model.progressDollars[i][month]),initialSaved:Math.min(state.initialSaved,stage.amount),completedAt:state.completedAt,inRange:deadline<model.MONTHS};
+    });
+    const currentTarget=milestones.filter(x=>x.current).reduce((s,x)=>s+x.amount,0);
+    const currentProgress=summed.progressDollars[gi],completion=currentProgress.findIndex(x=>x>=currentTarget-0.005);
+    const currentBase=sumSeries(currentIndices,'allocationBaseData'),currentAdjustments=sumSeries(currentIndices,'allocationCashflowData');
+    const gap=milestones.filter(x=>x.inRange).reduce((s,x)=>s+x.gap,0),unverified=milestones.some(x=>!x.inRange);
+    const yearGroups=new Map();
+    for(const i of indices){
+      const stage=stageByIndex.get(i);if(stage.excluded)continue;
+      const year=stage.paymentYear;if(!yearGroups.has(year))yearGroups.set(year,[]);yearGroups.get(year).push(i);
+    }
+    const rows=[...yearGroups].map(([year,parts])=>{
+      const yearStates=parts.map(i=>model.goalState[i]),checks=milestones.filter(m=>m.paymentYear===year);
+      const name=g.insuranceManaged?g.name:g.name.replace(/\s+\d{4}$/,'');
+      return {name:name+' '+year,paymentYear:year,initialSaved:checks.reduce((s,m)=>s+m.initialSaved,0),effectiveTarget:yearStates.reduce((s,x)=>s+x.effectiveTarget,0),deadlineMo:Math.max(...yearStates.map(x=>x.deadlineMo)),completedAt:yearStates.every(x=>x.completedAt!==null)?Math.max(...yearStates.map(x=>x.completedAt)):null,insuranceMilestones:checks,recurringKind:g.insuranceManaged?'insurance':'propertyTax',allocation:sumSeries(parts,'allocationData')};
+    });
+    summed.recurringYearRows[gi]=rows;
+    if(g.insuranceManaged)summed.insuranceYearRows=rows;
+    // Retain existing checkpoint fields for the shared UI and compatibility.
+    return {...states[0],idx:gi,name:g.name,recurringKind:g.insuranceManaged?'insurance':'propertyTax',baseTarget:currentTarget,effectiveTarget:currentTarget,initialSaved:states.reduce((s,x)=>s+Math.min(x.initialSaved,x.baseTarget),0),saved:currentProgress.at(-1),deadlineMo:milestones.length?Math.max(...states.map(x=>x.deadlineMo)):null,startMo:0,completedAt:completion<0?null:completion,baseCompletedAt:completion<0?null:completion,insuranceCurrentBase:currentBase,insuranceCurrentAdjustments:currentAdjustments,insuranceMilestones:milestones,insuranceUnverified:unverified,insuranceGap:gap,plannedTotal:summed.allocationData[gi].reduce((s,x)=>s+x,0)};
   });
   return summed;
 }
@@ -2321,7 +2340,8 @@ function buildSingleDeadlineGoalProjectionModel(minMonths = 18, maxMonths = 48) 
 
     return {
       idx: gi,
-      insuranceParent: g.insuranceParent,
+      recurringParent: g.recurringParent,
+      recurringCutoffMo: g.recurringCutoffMo,
       name: g.name,
       color: g.color || "#4caf50",
       urgency: g.urgency || "Medium",
@@ -2356,7 +2376,8 @@ function buildSingleDeadlineGoalProjectionModel(minMonths = 18, maxMonths = 48) 
   const labels = Array.from({ length: MONTHS }, (_, m) => monthLabel(m));
   const fullLabels = Array.from({ length: MONTHS }, (_, m) => monthLabel(m, true));
   const poolBoost = Array(MONTHS).fill(0);
-  const insuranceBoost = Array(MONTHS).fill(0);
+  const recurringBoost = new Map();
+  goalState.forEach(gs=>{if(gs.recurringParent&&!recurringBoost.has(gs.recurringParent))recurringBoost.set(gs.recurringParent,Array(MONTHS).fill(0));});
   const goalBoost = {};
   goalState.forEach(gs => { goalBoost[gs.name] = Array(MONTHS).fill(0); });
 
@@ -2370,8 +2391,8 @@ function buildSingleDeadlineGoalProjectionModel(minMonths = 18, maxMonths = 48) 
         poolBoost[m] += signedAmount;
       } else if (goalBoost[b.toGoal]) {
         goalBoost[b.toGoal][m] += signedAmount;
-      } else if (goalState.some(gs => gs.insuranceParent === b.toGoal)) {
-        insuranceBoost[m] += signedAmount;
+      } else if (recurringBoost.has(b.toGoal)) {
+        recurringBoost.get(b.toGoal)[m] += signedAmount;
       }
     });
   });
@@ -2404,6 +2425,7 @@ function buildSingleDeadlineGoalProjectionModel(minMonths = 18, maxMonths = 48) 
   let deficitCarry = Math.max(0, Number(depForTimeline.currentCashShortfall) || 0);
 
   function allocateToGoal(gs, gi, m, amount, source="base", targetCap=gs.effectiveTarget) {
+    if(gs.recurringParent && m>gs.recurringCutoffMo)return 0;
     const cappedTarget = Math.min(gs.effectiveTarget, Math.max(0, targetCap));
     const remaining = Math.max(0, cappedTarget - gs.saved);
     const used = Math.min(Math.max(0, amount), remaining);
@@ -2489,7 +2511,7 @@ function buildSingleDeadlineGoalProjectionModel(minMonths = 18, maxMonths = 48) 
     let basePool = Math.max(0, netBase);
     deficitCarry = Math.max(0, -netBase);
     let cashflowPool = isForecastMonth ? Math.max(0, poolBoost[m]) : 0;
-    const directed = insuranceBoost[m] + goalState.reduce((sum, gs) => sum + (goalBoost[gs.name][m] || 0), 0);
+    const directed = [...recurringBoost.values()].reduce((sum,series)=>sum+series[m],0) + goalState.reduce((sum, gs) => sum + (goalBoost[gs.name][m] || 0), 0);
     // All incoming forecast cash first covers a real cash deficit.
     let deficitPaidByBoost = Math.min(cashflowPool, deficitCarry);
     cashflowPool -= deficitPaidByBoost; deficitCarry -= deficitPaidByBoost;
@@ -2519,14 +2541,15 @@ function buildSingleDeadlineGoalProjectionModel(minMonths = 18, maxMonths = 48) 
       return usedTotal;
     };
 
-    let directedInsurance = insuranceBoost[m];
-    const insuranceDeficitPaid = Math.min(directedInsurance, deficitCarry);
-    directedInsurance -= insuranceDeficitPaid; deficitCarry -= insuranceDeficitPaid;
-    goalItems().filter(({gs})=>gs.insuranceParent).sort(compareProjection).forEach(({gs,gi})=>{
-      const used=allocateToGoal(gs,gi,m,directedInsurance,"cashflow",gs.baseTarget);
-      directedInsurance-=used;monthPoolUsed[gi]+=used;
-    });
-    cashflowPool+=directedInsurance;
+    for(const [parent,series] of recurringBoost){
+      let directed=series[m];
+      const paid=Math.min(directed,deficitCarry);directed-=paid;deficitCarry-=paid;
+      goalItems().filter(({gs})=>gs.recurringParent===parent&&m>=gs.startMo).sort(compareProjection).forEach(({gs,gi})=>{
+        const used=allocateToGoal(gs,gi,m,directed,"cashflow",gs.baseTarget);
+        directed-=used;monthPoolUsed[gi]+=used;
+      });
+      cashflowPool+=directed;
+    }
 
     goalState.forEach((gs, gi) => {
       let boost = goalBoost[gs.name][m] || 0;
@@ -2604,7 +2627,7 @@ function buildSingleDeadlineGoalProjectionModel(minMonths = 18, maxMonths = 48) 
     // until a later month.
     if (basePool + cashflowPool > 0) {
       const futureGoals = goalItems()
-        .filter(({ gs }) => gs.saved < gs.baseTarget && (!gs.insuranceParent || m >= gs.startMo))
+        .filter(({ gs }) => gs.saved < gs.baseTarget && (!gs.recurringParent || m >= gs.startMo))
         .sort(compareProjection);
       futureGoals.forEach(({ gs, gi }) => {
         const availablePool = basePool + cashflowPool;

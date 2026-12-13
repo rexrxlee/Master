@@ -45,3 +45,35 @@ const yearRows=ctx.model.insuranceYearRows;assert.ok(yearRows.some(r=>r.paymentY
 for(let month=0;month<ctx.model.MONTHS;month++)assert.ok(Math.abs(yearRows.reduce((s,row)=>s+row.allocation[month],0)-ctx.model.allocationData[0][month])<1e-7,'Year rows sum exactly to the original insurance allocation');
 assert.ok(Math.abs(yearRows.reduce((s,row)=>s+row.initialSaved,0)-ctx.model.goalState[0].insuranceMilestones.reduce((s,m)=>s+m.initialSaved,0))<.005,'Opening assignment counted once across insurance years');
 console.log('Insurance year rows conserve monthly contributions and opening funds.');
+
+// Recurring forecast is limited by payment date, independent of the general
+// goal horizon. Annual property tax uses the active bill as its estimate.
+vm.runInContext(`
+incomeBoosts=[];getPlannedSavingsForMonth=()=>1000;getNextMonthPlannedSavings=()=>1000;
+goalsData=[{name:'Insurance',insuranceManaged:true,target:4296,manualSaved:1000,urgency:'Critical'},
+{name:'Property Tax 2026',propertyTaxManaged:true,propertyTaxAnnual:true,target:350,manualSaved:100,endDate:'2026-12-31',urgency:'Critical'},
+{name:'Long goal',target:10000,manualSaved:0,endDate:'2031-10-31',urgency:'Medium'}];
+computeDeployableBalance=()=>({deployable:1100,currentCashShortfall:0,futureSalaryGoalBuckets:[]});
+model=buildGoalProjectionModel(18,60);
+`,ctx);
+m=ctx.model;
+assert.equal(m.recurringForecastUntil,'2028-10-30');
+assert.ok(m.MONTHS>24,'Ordinary long-term goal keeps its horizon');
+assert.deepEqual(Array.from(m.recurringYearRows[0],x=>x.paymentYear),['2027','2028']);
+assert.deepEqual(Array.from(m.recurringYearRows[1],x=>x.paymentYear),['2026','2027']);
+assert.equal(m.goalState[1].effectiveTarget,350,'Current tax target remains one bill');
+assert.equal(m.goalState[1].insuranceMilestones.length,2);
+assert.equal(m.goalState[1].insuranceMilestones[1].start,'2027-01-01');
+assert.ok(m.goalState[0].insuranceMilestones.every(x=>x.events.every(e=>e.due<=m.recurringForecastUntil)));
+for(let i=0;i<2;i++){
+  assert.ok(m.allocationData[i].slice(25).every(x=>x===0),'No recurring allocation after cutoff');
+  for(let month=0;month<m.MONTHS;month++)assert.ok(Math.abs(m.recurringYearRows[i].reduce((s,r)=>s+r.allocation[month],0)-m.allocationData[i][month])<1e-7);
+}
+assert.ok(m.allocationData[2].some(x=>x>0),'Other goals receive shared funds');
+vm.runInContext(fs.readFileSync('goals-insights.js','utf8'),ctx);
+ctx.goalDisplayGroup=()=> 'Needs';
+const chartRows=ctx.goalChartRows(m,m.MONTHS-1);
+assert.ok(chartRows.some(r=>r.name==='Property Tax 2027'));
+assert.ok(!chartRows.some(r=>r.name==='Property Tax 2028'||r.name==='Insurance 2029'));
+assert.equal(vm.runInContext('goalsData[1].endDate',ctx),'2026-12-31','Forecast never rolls stored deadline');
+console.log('24-month recurring horizon, annual tax estimate, independent year allocations, chart rows and longer personal goals passed.');
