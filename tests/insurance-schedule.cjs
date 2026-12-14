@@ -1,5 +1,6 @@
 const assert=require('node:assert/strict'),vm=require('node:vm'),fs=require('node:fs');
-class Clock extends Date {constructor(...args){super(...(args.length?args:['2026-10-30T04:00:00Z']));}static now(){return +new Date('2026-10-30T04:00:00Z');}}
+let clockNow='2026-10-30T04:00:00Z';
+class Clock extends Date {constructor(...args){super(...(args.length?args:[clockNow]));}static now(){return +new Date(clockNow);}}
 const ctx=vm.createContext({console,Date:Clock,Intl,performance,setTimeout,clearTimeout,localStorage:{getItem:()=>null,setItem(){}},document:{addEventListener(){},getElementById:()=>null},CONFIG:{sheetName:'Transactions'}});ctx.window=ctx;ctx.addEventListener=()=>{};
 for(const f of ['cash-rules.js','business.js','insurance-engine.js','goals.js','goals-compact.js'])vm.runInContext(fs.readFileSync(f,'utf8'),ctx);
 const I=ctx.FinInsurance;
@@ -57,16 +58,17 @@ computeDeployableBalance=()=>({deployable:1100,currentCashShortfall:0,futureSala
 model=buildGoalProjectionModel(18,60);
 `,ctx);
 m=ctx.model;
-assert.equal(m.recurringForecastUntil,'2028-10-30');
+assert.equal(m.goalState[0].recurringForecastUntil,'2028-12-31');
+assert.equal(m.goalState[1].recurringForecastUntil,'2027-12-31');
 assert.ok(m.MONTHS>24,'Ordinary long-term goal keeps its horizon');
 assert.deepEqual(Array.from(m.recurringYearRows[0],x=>x.paymentYear),['2027','2028']);
 assert.deepEqual(Array.from(m.recurringYearRows[1],x=>x.paymentYear),['2026','2027']);
 assert.equal(m.goalState[1].effectiveTarget,350,'Current tax target remains one bill');
 assert.equal(m.goalState[1].insuranceMilestones.length,2);
 assert.equal(m.goalState[1].insuranceMilestones[1].start,'2027-01-01');
-assert.ok(m.goalState[0].insuranceMilestones.every(x=>x.events.every(e=>e.due<=m.recurringForecastUntil)));
+assert.ok(m.goalState[0].insuranceMilestones.every(x=>x.events.every(e=>e.due<=m.goalState[0].recurringForecastUntil)));
 for(let i=0;i<2;i++){
-  assert.ok(m.allocationData[i].slice(25).every(x=>x===0),'No recurring allocation after cutoff');
+  assert.ok(m.allocationData[i].slice(i===0?27:15).every(x=>x===0),'No recurring allocation after cutoff');
   for(let month=0;month<m.MONTHS;month++)assert.ok(Math.abs(m.recurringYearRows[i].reduce((s,r)=>s+r.allocation[month],0)-m.allocationData[i][month])<1e-7);
 }
 assert.ok(m.allocationData[2].some(x=>x>0),'Other goals receive shared funds');
@@ -76,4 +78,28 @@ const chartRows=ctx.goalChartRows(m,m.MONTHS-1);
 assert.ok(chartRows.some(r=>r.name==='Property Tax 2027'));
 assert.ok(!chartRows.some(r=>r.name==='Property Tax 2028'||r.name==='Insurance 2029'));
 assert.equal(vm.runInContext('goalsData[1].endDate',ctx),'2026-12-31','Forecast never rolls stored deadline');
-console.log('24-month recurring horizon, annual tax estimate, independent year allocations, chart rows and longer personal goals passed.');
+console.log('Two-payment-year recurring horizon, annual tax estimate, independent year allocations, chart rows and longer personal goals passed.');
+
+
+// December 2028 must be included even though it is slightly more than
+// 24 months away. The year changes only when the earliest payment year clears.
+clockNow='2026-12-14T04:00:00Z';
+vm.runInContext(`goalsData[1].name='Property Tax 2027';goalsData[1].endDate='2027-12-31';
+model=buildGoalProjectionModel(18,60);`,ctx);
+const years=(i)=>Array.from(ctx.model.goalState[i].recurringForecastYears);
+assert.deepEqual(years(0),[2027,2028]);assert.deepEqual(years(1),[2027,2028]);
+assert.ok(ctx.goalChartRows(ctx.model,ctx.goalTimelineEnd(ctx.model)).some(r=>r.name==='Property Tax 2028'));
+clockNow='2027-01-01T04:00:00Z';
+vm.runInContext('model=buildGoalProjectionModel(18,60)',ctx);
+assert.deepEqual(years(0),[2027,2028]);assert.deepEqual(years(1),[2027,2028]);
+vm.runInContext(`goalsInsuranceState.policies[0].due='2028-05-31';
+model=buildGoalProjectionModel(18,60);`,ctx);
+assert.deepEqual(years(0),[2027,2028],'Partial insurance payment does not roll the entire window');
+vm.runInContext(`for(const p of goalsInsuranceState.policies)if(FinInsurance.complete(p)&&FinInsurance.cash(p)&&p.due.slice(0,4)==='2027')p.due=FinInsurance.year(p.due);
+model=buildGoalProjectionModel(18,60);`,ctx);
+assert.deepEqual(years(0),[2028,2029]);assert.deepEqual(years(1),[2027,2028],'Tax advances independently');
+vm.runInContext(`goalsData[1].name='Property Tax 2028';goalsData[1].endDate='2028-12-31';
+model=buildGoalProjectionModel(18,60);`,ctx);
+assert.deepEqual(years(1),[2028,2029]);
+assert.ok(!ctx.model.recurringYearRows[1].some(r=>r.paymentYear==='2030'));
+console.log('Payment-year windows stay fixed across New Year, advance only after complete payment, and include December of the second year.');
