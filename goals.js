@@ -423,7 +423,10 @@ function computeHistoricalStats(txData) {
     avgMonthlySavings:avgIncome-avgExpenses,
     months,
     salaryOutlierCount: salaryStats.outlierCount,
-    salaryOutlierMonths: salaryStats.outlierMonths
+    salaryOutlierMonths: salaryStats.outlierMonths,
+    salarySampleRows: salaryStats.sampleRows,
+    salarySampleTotal: salaryStats.sampleTotal,
+    salarySampleCount: salaryStats.sampleCount
   };
 }
 
@@ -441,26 +444,30 @@ function computeRecurringSalaryStats(monthlyIncome, referenceMonths = Object.key
     .filter(([, amount]) => amount > 0)
     .sort(([a], [b]) => a.localeCompare(b));
   if (entries.length === 0) {
-    return { recurringMonthly:0, outlierCount:0, outlierMonths:[] };
+    return { recurringMonthly:0, outlierCount:0, outlierMonths:[], sampleRows:referenceMonths.map(month=>({month,amount:monthlyIncome[month]||0,included:false,reason:"No salary recorded"})), sampleTotal:0, sampleCount:0 };
   }
 
   const values = entries.map(([, amount]) => amount);
   const median = medianNumber(values);
   const mad = medianNumber(values.map(amount => Math.abs(amount - median)));
   const normalValues = [];
-  const outlierMonths = [];
+  const outlierMonths = [], excludedKeys = new Set();
 
   entries.forEach(([monthKey, amount]) => {
     if (isHighSalaryOutlier(amount, median, mad)) {
       outlierMonths.push(formatMonthKeyLabel(monthKey));
+      excludedKeys.add(monthKey);
     } else {
       normalValues.push(amount);
     }
   });
 
   const recurringValues = normalValues.length ? normalValues : values;
+  const sampleTotal=recurringValues.reduce((sum,amount)=>sum+amount,0);
   return {
-    recurringMonthly: recurringValues.reduce((sum, amount) => sum + amount, 0) / recurringValues.length,
+    recurringMonthly: sampleTotal / recurringValues.length,
+    sampleTotal, sampleCount:recurringValues.length,
+    sampleRows:referenceMonths.map(month=>({month,amount:monthlyIncome[month]||0,included:(monthlyIncome[month]||0)>0&&(!normalValues.length||!excludedKeys.has(month)),reason:(monthlyIncome[month]||0)<=0?"No positive salary recorded":normalValues.length&&excludedKeys.has(month)?"Salary spike — excluded":""})),
     outlierCount: outlierMonths.length,
     outlierMonths
   };
@@ -2121,16 +2128,16 @@ function getRecordedFutureSalaryForMonth(monthDate) {
   return cachedGoalCalculation("salary:" + monthKeyFromDate(monthDate), () => calculateRecordedFutureSalaryForMonth(monthDate));
 }
 
+function getRecordedFutureSalaryRows(monthDate) {
+  const targetKey=monthKeyFromDate(monthDate),eligibleAccountKeys=new Set(goalSavingsAccts.map(accountKey));
+  return (allTxForGoals||[]).filter(row=>{
+    const date=parseExcelDate(row["Date"]);
+    return date&&monthKeyFromDate(date)===targetKey&&eligibleAccountKeys.has(accountKey(row["Account"]))&&isSalaryIncomeRow(row)&&getAmount(row["Amount"])>0;
+  });
+}
+
 function calculateRecordedFutureSalaryForMonth(monthDate) {
-  const targetKey = monthKeyFromDate(monthDate);
-  const eligibleAccountKeys = new Set(goalSavingsAccts.map(accountKey));
-  return (allTxForGoals || []).reduce((sum, row) => {
-    const date = parseExcelDate(row["Date"]);
-    if (!date || monthKeyFromDate(date) !== targetKey) return sum;
-    if (!eligibleAccountKeys.has(accountKey(row["Account"]))) return sum;
-    if (!isSalaryIncomeRow(row)) return sum;
-    return sum + Math.max(0, getAmount(row["Amount"]));
-  }, 0);
+  return getRecordedFutureSalaryRows(monthDate).reduce((sum,row)=>sum+getAmount(row["Amount"]),0);
 }
 
 function getPlannedSavingsForMonth(monthDate) {
@@ -2382,24 +2389,33 @@ function buildSingleDeadlineGoalProjectionModel(minMonths = 18, maxMonths = 48) 
   const labels = Array.from({ length: MONTHS }, (_, m) => monthLabel(m));
   const fullLabels = Array.from({ length: MONTHS }, (_, m) => monthLabel(m, true));
   const poolBoost = Array(MONTHS).fill(0);
+  const adjustmentRows=Array.from({length:MONTHS},()=>[]);
   const recurringBoost = new Map();
   goalState.forEach(gs=>{if(gs.recurringParent&&!recurringBoost.has(gs.recurringParent))recurringBoost.set(gs.recurringParent,Array(MONTHS).fill(0));});
   const goalBoost = {};
   goalState.forEach(gs => { goalBoost[gs.name] = Array(MONTHS).fill(0); });
 
   if (goalsInsuranceState?.linkedName) {
-    for (let m = 0; m < MONTHS; m++) poolBoost[m] -= insuranceReserveForMonth(new Date(today.getFullYear(), today.getMonth()+m, 1));
+    for (let m = 0; m < MONTHS; m++) {
+      const reserve=insuranceReserveForMonth(new Date(today.getFullYear(),today.getMonth()+m,1));
+      poolBoost[m]-=reserve;
+      if(reserve)adjustmentRows[m].push({label:"Insurance reserve",amount:-reserve,frequency:"monthly",destination:"Shared goal funds",included:true});
+    }
   }
   incomeBoosts.forEach(b => {
     const signedAmount = _boostSignedAmount(b);
     _forEachBoostActiveMonth(b, MONTHS, monthOffsetFromToday, m => {
+      let included=true, destination="Shared goal funds";
       if (signedAmount < 0 || b.toGoal === "any") {
         poolBoost[m] += signedAmount;
       } else if (goalBoost[b.toGoal]) {
-        goalBoost[b.toGoal][m] += signedAmount;
+        goalBoost[b.toGoal][m] += signedAmount; destination=b.toGoal;
       } else if (recurringBoost.has(b.toGoal)) {
-        recurringBoost.get(b.toGoal)[m] += signedAmount;
+        recurringBoost.get(b.toGoal)[m] += signedAmount; destination=b.toGoal;
+      } else {
+        included=false; destination=b.toGoal||"Unassigned";
       }
+      adjustmentRows[m].push({label:clean(b.label)|| (signedAmount<0?"Cashflow reduction":"Extra income"),amount:signedAmount,frequency:_normaliseBoostFrequency(b),destination,included});
     });
   });
 
@@ -2508,9 +2524,10 @@ function buildSingleDeadlineGoalProjectionModel(minMonths = 18, maxMonths = 48) 
     const plannedBaseForMonth = m === 0
       ? currentUnassignedGoalCash
       : (visualEarlySalarySurplus > 0 ? visualEarlySalarySurplus : getPlannedSavingsForMonth(forecastMonthDate));
-    const salaryExpected = m === 0 ? 0 : (getRecordedFutureSalaryForMonth(forecastMonthDate) || Math.max(0, historicalStats.avgMonthlyIncome || 0));
+    const recordedSalary=m===0?0:getRecordedFutureSalaryForMonth(forecastMonthDate);
+    const salaryExpected = m === 0 ? 0 : (recordedSalary || Math.max(0, historicalStats.avgMonthlyIncome || 0));
     const budgetExpected = m === 0 ? 0 : computeFutureMonthBudgetReserve(forecastMonthDate);
-    const budgetDeficit = m > 0 && !getRecordedFutureSalaryForMonth(forecastMonthDate) ? Math.max(0, budgetExpected - salaryExpected) : 0;
+    const budgetDeficit = m > 0 && !recordedSalary ? Math.max(0, budgetExpected - salaryExpected) : 0;
     const carryIn = deficitCarry;
     const reduction = Math.max(0, -poolBoost[m]);
     const netBase = plannedBaseForMonth - reduction - carryIn - budgetDeficit;
@@ -2521,7 +2538,7 @@ function buildSingleDeadlineGoalProjectionModel(minMonths = 18, maxMonths = 48) 
     // All incoming forecast cash first covers a real cash deficit.
     let deficitPaidByBoost = Math.min(cashflowPool, deficitCarry);
     cashflowPool -= deficitPaidByBoost; deficitCarry -= deficitPaidByBoost;
-    const ledger = { salary:salaryExpected, budget:budgetExpected, base:plannedBaseForMonth, adjustment:poolBoost[m]+directed, carryIn, budgetDeficit, carryOut:0, available:0, allocated:0, unallocated:0 };
+    const ledger = { salary:salaryExpected, recordedSalary, budget:budgetExpected, base:plannedBaseForMonth, adjustmentRows:adjustmentRows[m], adjustment:poolBoost[m]+directed, carryIn, budgetDeficit, carryOut:0, available:0, allocated:0, unallocated:0 };
     const monthPoolAvailable = basePool + cashflowPool;
     const monthPoolUsed = Array(goalState.length).fill(0);
     cashflowReductionData[m] = isForecastMonth ? -Math.max(0, -poolBoost[m]) : 0;
