@@ -121,6 +121,25 @@ function clarityRoundedParts(values) {
   for(let i=0;i<left;i++)cents[order[i%order.length].i]++;
   return cents.map(n=>n/100);
 }
+function clarityMonthlyLedgerRow(label,amount,detail='',sign=false,cls='') {
+  const value=Number(amount)||0;
+  return `<div class="gc-ledger-row ${cls}"><span>${escapeHtml(label)}${detail?`<small>${escapeHtml(detail)}</small>`:''}</span><b>${sign&&value>0?'+ ':value<0?'− ':''}${formatCurrency(Math.abs(value))}</b></div>`;
+}
+function claritySalaryBreakdown(ledger,monthDate) {
+  if(ledger.recordedSalary>0){
+    const rows=getRecordedFutureSalaryRows(monthDate);
+    return `<details><summary>Recorded salary detail · ${formatCurrency(ledger.recordedSalary)}</summary><p>Salary already received for this month, not a new forecast deposit.</p>${rows.map(row=>clarityMonthlyLedgerRow(clean(row["Transaction"])||'Salary',getAmount(row["Amount"]),clean(row["Account"]))).join('')}</details>`;
+  }
+  const rows=historicalStats.salarySampleRows||[],count=historicalStats.salarySampleCount||0;
+  return `<details><summary>How income is estimated</summary><p>Salary income only, from the last 12 completed months. Months with no positive salary and unusually high salary months are excluded. Other configured income is listed under cashflow adjustments.</p>${rows.map(r=>clarityMonthlyLedgerRow(formatMonthKeyLabel(r.month),r.amount,r.included?'Included in average':r.reason)).join('')}${count?clarityMonthlyLedgerRow('Included salary total',historicalStats.salarySampleTotal)+clarityMonthlyLedgerRow('Average ÷ '+count+' included months',ledger.salary,'Recurring salary estimate',false,'total'):clarityMonthlyLedgerRow('Recurring salary estimate',ledger.salary,count?'':'No recorded salary sample available')}</details>`;
+}
+function clarityAdjustmentBreakdown(ledger) {
+  const rows=ledger.adjustmentRows||[],included=rows.filter(r=>r.included);
+  const plus=included.reduce((s,r)=>s+Math.max(0,r.amount),0);
+  const minus=included.reduce((s,r)=>s+Math.min(0,r.amount),0);
+  const cadence={once:'One-time',monthly:'Monthly',yearly:'Yearly'};
+  return `<div class="gc-month-subsection"><h4>Cashflow adjustments</h4>${rows.length?rows.map(r=>clarityMonthlyLedgerRow(r.label,r.amount,(cadence[r.frequency]||'')+' · '+r.destination+(r.included?'':' · Excluded: goal not found'),true)).join(''):'<p>No cashflow adjustments this month.</p>'}${included.length?clarityMonthlyLedgerRow('Total additions',plus,'',true)+clarityMonthlyLedgerRow('Total reductions',minus,'',true):''}${clarityMonthlyLedgerRow('Net cashflow adjustment',ledger.adjustment,'',true,'total')}</div>`;
+}
 function renderClarityMonthly(model) {
   if(!model)return;
   const months=Math.min(model.MONTHS,Number(document.getElementById('gcHorizon')?.value||12));
@@ -134,20 +153,27 @@ function renderClarityMonthly(model) {
     const available=compactMoney(ledger.available+opening);
     const summary=m===0?'Existing cash · proposed split':'Income forecast · after budget';
     html+=`<details class="gc-month" ${m===0?'open':''}><summary><span><b>${escapeHtml(model.fullLabels[m])}</b><small>${summary}</small></span><strong>${formatCurrency(available)}</strong></summary><div class="gc-month-body"><div class="gc-month-source"><h4>Money available</h4>`;
-    if(m===0)html+=`<p>Cash for goals today: <b>${formatCurrency(dep.deployable)}</b> + pending claims: <b>${formatCurrency(dep.claimReceivableForGoals||0)}</b></p><p>Already assigned: ${formatCurrency(opening)}<br>Unassigned: ${formatCurrency(Math.max(0,cash.free))}</p>`;
-    else html+=`<div class="gc-ledger-row"><span>Income estimate${getRecordedFutureSalaryForMonth(new Date(model.today.getFullYear(),model.today.getMonth()+m,1))?' (received early)':''}</span><b>${formatCurrency(ledger.salary)}</b></div><div class="gc-ledger-row"><span>Budget reserve</span><b>− ${formatCurrency(ledger.budget)}</b></div>`;
-    if(m>0){
-      const breakdown=getFutureMonthBudgetBreakdown(new Date(model.today.getFullYear(),model.today.getMonth()+m,1));
-      html+=`<details><summary>Budget reserve breakdown</summary><p>Full monthly budgets, not this month's unspent balance. Bills funded outside selected accounts are excluded.</p>${[['Bill',breakdown.bills],['Monthly expense',breakdown.monthly]].map(([label,rows])=>rows.map(row=>`<div class="gc-ledger-row"><span>${label}: ${escapeHtml(row.category)}</span><b>${formatCurrency(row.allocated)}</b></div>`).join('')).join('')}</details>`;
+    const line=clarityMonthlyLedgerRow;
+    if(m===0){
+      html+=line('Cash available now',dep.deployable)+line('Pending claims',dep.claimReceivableForGoals||0,'Expected reimbursements, not received cash',true)+line('Already assigned to goals',opening)+line('Unassigned funds for this month',ledger.base);
+    }else{
+      const monthDate=new Date(model.today.getFullYear(),model.today.getMonth()+m,1);
+      html+=line(ledger.recordedSalary?'Salary received early':'Estimated recurring salary',ledger.salary)+claritySalaryBreakdown(ledger,monthDate)+line('Budget reserve',-ledger.budget);
+      const breakdown=getFutureMonthBudgetBreakdown(monthDate);
+      html+=`<details><summary>Budget reserve breakdown</summary><p>Full monthly budgets, not this month's unspent balance. Bills funded outside selected accounts are excluded.</p>${[['Bill',breakdown.bills],['Monthly expense',breakdown.monthly]].map(([label,rows])=>rows.map(row=>line(label+': '+row.category,row.allocated)).join('')).join('')}</details>`;
+      const protectedSurplus=Math.max(0,ledger.salary-ledger.budget-ledger.base);
+      if(ledger.recordedSalary&&protectedSurplus>.005)html+=line('Early salary surplus already used or protected',-protectedSurplus);
+      html+=line('Income available after budget',ledger.base,'Before cashflow adjustments',false,'total');
     }
-    if(ledger.adjustment)html+=`<div class="gc-ledger-row"><span>Cashflow adjustments</span><b>${formatCurrency(ledger.adjustment)}</b></div>`;
-    if(ledger.carryIn)html+=`<div class="gc-ledger-row"><span>Earlier cash shortfall</span><b>− ${formatCurrency(ledger.carryIn)}</b></div>`;
-    if(m>0&&ledger.salary-ledger.budget>ledger.base+.005)html+=`<p>${formatCurrency(ledger.salary-ledger.budget-ledger.base)} of the early salary surplus is already used or protected.</p>`;
+    html+=clarityAdjustmentBreakdown(ledger);
+    if(ledger.budgetDeficit>.005)html+=line('This month’s budget shortfall',-ledger.budgetDeficit);
+    if(ledger.carryIn>.005)html+=line('Earlier cash shortfall',-ledger.carryIn);
+    if(ledger.carryOut>.005)html+=line('Uncovered shortfall carried forward',ledger.carryOut,'Not spendable cash; remaining deficit',true);
     html+=`<div class="gc-ledger-row total"><span>Available for this split</span><b>${formatCurrency(available)}</b></div>${ledger.carryOut>.005?`<p class="gc-alert">${formatCurrency(ledger.carryOut)} shortfall carries forward.</p>`:''}</div><div class="gc-month-dest"><h4>${m===0?'Proposed assignments':'Planned contributions'}</h4>`;
     model.goalState.forEach((g,i)=>{const n=compactMoney(parts[i]+(m===0?Number(goalsData[i].manualSaved||0):0));if(n>.005)html+=`<div class="gc-ledger-row"><span>${escapeHtml(g.name)}${g.insuranceMilestones?'<small>Includes renewals as their saving windows open</small>':''}</span><b>${formatCurrency(n)}</b></div>`;});
     html+=`<div class="gc-ledger-row"><span>Unallocated</span><b>${formatCurrency(parts.at(-1))}</b></div><div class="gc-ledger-row total"><span>Total</span><b>${formatCurrency(compactMoney(allocated+opening+parts.at(-1)))}</b></div></div></div></details>`;
   }
-  document.getElementById('compactGoalTimeline').innerHTML=html+'</div><p class="gc-note">The same forecast powers the goal cards and this monthly split. Amounts are rounded together so displayed totals reconcile. Insurance and annual property tax contributions include renewals in the earliest unpaid payment year and following year only; they do not increase the next-payment target.</p>';
+  document.getElementById('compactGoalTimeline').innerHTML=html+'</div><p class="gc-note">The same forecast powers the goal cards and this monthly split. Cashflow additions first cover any cash shortfall, then follow the selected goal or shared priorities. Amounts are rounded together so displayed totals reconcile. Insurance and annual property tax contributions include renewals in the earliest unpaid payment year and following year only; they do not increase the next-payment target.</p>';
 }
 renderCompactGoalsPage=renderClarityPage;
 renderGoalsPage=renderClarityPage;
