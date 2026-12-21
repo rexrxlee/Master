@@ -310,42 +310,47 @@
         <div class="plan-header">
           <div>
             <h2>Finance management</h2>
-            <p>Uses your protected cash, salary, CPF and goals to decide what should happen first.</p>
+            <p>Uses the shared Goals forecast. Optional CPF and investment inputs are separate previews.</p>
           </div>
           <span class="plan-status" id="planStatus">Cash buffer first</span>
         </div>
 
         <div class="plan-input-grid">
-          <label>Free cash after protection
+          <label>Goal cash after protection, before assignments
             <input type="number" id="planFreeCashInput" step="0.01" readonly aria-label="Free cash after protection from Goals">
-            <a href="goals.html">From Goals</a>
+            <a href="goals.html">From Goals</a><small id="planAssignedNote"></small>
           </label>
         </div>
         <div class="plan-input-grid plan-cashflow-grid">
-          <label>Gross salary / month
-            <input type="number" id="planGrossSalaryInput" step="0.01" value="0">
+          <label>Optional gross salary / month (tax estimate only)
+            <input type="number" id="planGrossSalaryInput" step="0.01" min="0" placeholder="Enter gross salary">
           </label>
           <div class="plan-metric">
-            <span>Estimated take-home</span>
+            <span>Next month net salary from Goals</span>
             <strong id="planTakeHome">$0.00</strong>
-            <small>Assumes 20% employee CPF; before income tax.</small>
+            <small id="planTakeHomeNote">From Goals</small>
           </div>
-          <label>All-in spending / month
+          <label>Current month budget (all categories)
             <input type="number" id="planMonthlySpendInput" step="0.01" readonly aria-label="Monthly spending from Budget">
             <a href="monthly-budget.html">From Budget</a>
           </label>
           <div class="plan-metric">
-            <span>Monthly cash gap / surplus</span>
+            <span>Next month goal funds / shortfall</span>
             <strong id="planMonthlySurplus">$0.00</strong>
-            <small>Take-home minus spending and planned investing.</small>
+            <small id="planForecastMonth">From Goals</small>
           </div>
         </div>
 
+        <div class="plan-kpi-row">
+          <div class="plan-metric"><span>Next month protected budget</span><strong id="planNextBudget">—</strong><small>Selected goal funding accounts</small></div>
+          <div class="plan-metric"><span>Next month cashflow adjustments</span><strong id="planNextAdjustment">—</strong><small>From Goals</small></div>
+          <div class="plan-metric"><span>After optional investment preview</span><strong id="planInvestmentPreview">—</strong><small>Preview only; does not change Goals</small></div>
+        </div>
         <div class="plan-input-grid">
           <label>CPF cash top-up this year
             <input type="number" id="planCpfTopupInput" step="0.01" value="0">
           </label>
-          <label>Monthly investing after buffer
+          <label>Monthly investing (optional preview)
             <input type="number" id="planInvestmentInput" step="0.01" value="0">
           </label>
         </div>
@@ -411,7 +416,7 @@ function initGlobalNav(){const saved=localStorage.getItem("fintrackNavHidden");a
   <script src="business.js"></script>
   <script src="cash-rules.js?v=forecast-robust-1"></script>
   <script src="charts.js"></script>
-  <script src="dashboard.js?v=forecast-robust-1"></script>
+  <script src="dashboard.js?v=forecast-plan-sync-1"></script>
   <script src="ui.js"></script>
 </body>
 </html>

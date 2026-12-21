@@ -12,6 +12,7 @@ let financePlanGoalCash = 0;
 let financePlanMonthlyBudget = 0;
 let financePlanEmergencyTarget = null;
 let financePlanEmergencyDeadline = "";
+let financeForecast=null;
 const ASSET_SCOPE_STORAGE_KEY = "fintrack.dashboard.assetAccountSelections.v1";
 const FINANCE_PLAN_STORAGE_KEY = "fintrack.dashboard.financePlan.v1";
 const NO_FILTER_SELECTION = "__FINTRACK_NONE_SELECTED__";
@@ -63,8 +64,9 @@ async function loadDashboard(forceRefresh = false) {
       import("./property-tax-engine.js?v=1"),
       import("./property-tax-storage.js?v=1")
     ]);
-    await import("./goals.js?v=forecast-robust-1");
+    await import("./goals.js?v=forecast-plan-sync-1");
     const financePlan = await window.calculateFinancePlanFromWorkbook(workbook);
+    financeForecast=financePlan;
     financePlanGoalCash = financePlan.freeCash;
     financePlanMonthlyBudget = financePlan.monthlySpend;
     financePlanEmergencyTarget = financePlan.emergencyTarget;
@@ -574,7 +576,7 @@ function readNumberInput(id, fallback = 0) {
 
 function setFinancePlanInputValues(values) {
   setInputValue("planFreeCashInput", financePlanGoalCash.toFixed(2));
-  setInputValue("planGrossSalaryInput", values.grossSalary);
+  setInputValue("planGrossSalaryInput", values.grossSalary>0?values.grossSalary:"");
   setInputValue("planMonthlySpendInput", financePlanMonthlyBudget.toFixed(2));
   setInputValue("planAgeInput", values.currentAge || "");
   setInputValue("planCpfTopupInput", values.cpfTopup);
@@ -615,38 +617,45 @@ function renderFinanceManagementPlan(restoreSavedValues = true) {
 
   const values = readFinancePlanInputsFromDom();
   const employeeCpf = values.grossSalary * 0.20;
-  const takeHomeBeforeTax = Math.max(0, values.grossSalary - employeeCpf);
-  const monthlySurplus = takeHomeBeforeTax - values.monthlySpend - values.monthlyInvestment;
+  // The actual goal forecast is calculated in Goals from the same workbook.
+  // Manual gross salary is only an optional tax calculator input.
+  const monthlySurplus = financeForecast ? financeForecast.nextAvailable-financeForecast.nextDeficit : null;
+  const plannedAfterInvesting=monthlySurplus===null?null:monthlySurplus-Math.max(0,values.monthlyInvestment);
   const emergencyTarget = financePlanEmergencyTarget ?? 0;
-  const emergencyGap = Math.max(0, emergencyTarget - values.freeCash);
-  const monthsToEmergency = monthlySurplus > 0 ? Math.ceil(emergencyGap / monthlySurplus) : null;
+  const emergencyGap = Math.max(0, emergencyTarget - (financeForecast?.emergencySaved||0));
   const chargeableIncomeBeforeTopup = Math.max(0, values.grossSalary * 12 - employeeCpf * 12 - 1000);
   const marginalRate = estimateSingaporeMarginalTaxRate(chargeableIncomeBeforeTopup);
   const selfCpfRelief = Math.min(Math.max(0, values.cpfTopup), 8000);
   const estimatedTaxSaving = selfCpfRelief * marginalRate;
   const threeMonthBuffer = values.monthlySpend * 3;
 
-  setText("planTakeHome", formatCurrency(takeHomeBeforeTax));
-  setText("planMonthlySurplus", formatCurrency(monthlySurplus));
+  setText("planTakeHome", financeForecast?formatCurrency(financeForecast.nextSalary):"Unavailable");
+  setText("planTakeHomeNote",financeForecast?(financeForecast.nextSalaryRecorded?"Already received for "+financeForecast.nextMonth:("Goals salary estimate for "+financeForecast.nextMonth)):"Load Goals to calculate income.");
+  setText("planNextBudget",financeForecast?formatCurrency(financeForecast.nextBudget):"Unavailable");
+  setText("planNextAdjustment",financeForecast?formatCurrency(financeForecast.nextAdjustment):"Unavailable");
+  setText("planMonthlySurplus",monthlySurplus===null?"Unavailable":formatCurrency(monthlySurplus));
+  setText("planForecastMonth",financeForecast?financeForecast.nextMonth+" · same forecast as Goals":"No forecast");
+  setText("planInvestmentPreview",plannedAfterInvesting===null?"Unavailable":formatCurrency(plannedAfterInvesting));
+  setText("planAssignedNote",financeForecast?formatCurrency(financeForecast.assigned)+" assigned to goals; "+formatCurrency(Math.max(0,financeForecast.goalFunds-financeForecast.assigned))+" unassigned including claims.":"Goal assignments unavailable.");
   setText("planEmergencyTarget", financePlanEmergencyTarget === null ? "Not set" : formatCurrency(emergencyTarget));
-  setText("planTaxSaving", formatCurrency(estimatedTaxSaving));
+  setText("planTaxSaving",values.grossSalary>0?formatCurrency(estimatedTaxSaving):"Enter gross salary");
 
   const status = document.getElementById("planStatus");
   if (status) {
-    status.textContent = values.freeCash < threeMonthBuffer ? "Cash buffer first" : "CPF/investment ready";
-    status.classList.toggle("ok", values.freeCash >= threeMonthBuffer);
+    status.textContent = "Check shared Goals forecast";
+    status.classList.toggle("ok", false);
   }
 
   const emergencyNote = document.getElementById("planEmergencyNote");
   if (emergencyNote) {
     emergencyNote.textContent = financePlanEmergencyTarget === null ? "Set an Emergency Fund goal in Goals." : emergencyGap <= 0
-      ? "Your cash buffer target is covered."
-      : `${formatCurrency(emergencyGap)} gap${monthsToEmergency ? `, about ${monthsToEmergency} months` : ""}.`;
+      ? "Target assigned in Goals (may include claims)."
+      : `${formatCurrency(financeForecast?.emergencySaved||0)} assigned / recorded; ${formatCurrency(emergencyGap)} still to cover.`;
   }
 
   const taxNote = document.getElementById("planTaxNote");
   if (taxNote) {
-    taxNote.textContent = selfCpfRelief > 0
+    taxNote.textContent = values.grossSalary<=0?"Optional estimate; enter gross salary first.":selfCpfRelief > 0
       ? `Estimated at ${(marginalRate * 100).toFixed(1)}% marginal tax rate. Relief is not cash back.`
       : "Use later; self top-up relief is capped at $8,000.";
   }
@@ -681,14 +690,14 @@ function renderPlanPriorityList(values, monthlySurplus, threeMonthBuffer, emerge
   const list = document.getElementById("planPriorityList");
   if (!list) return;
   const items = [
-    `Keep this month's free cash tight: ${formatCurrency(values.freeCash)} is the only flexible cash after protected items.`,
+    `${formatCurrency(values.freeCash)} is goal cash after protected items, before goal assignments. Check Goals for spending room.`,
     `Build emergency cash to at least ${formatCurrency(threeMonthBuffer)} first, then stretch toward ${formatCurrency(emergencyTarget)}.`,
     "Fund upcoming tax and insurance deadlines before optional goals.",
-    monthlySurplus > 0
-      ? `After spending, estimated monthly surplus is ${formatCurrency(monthlySurplus)} before income tax. Split this between goals until the buffer is healthy.`
-      : `Monthly cashflow is short by ${formatCurrency(Math.abs(monthlySurplus))}; reduce spending or pause optional goals before investing.`,
-    values.cpfTopup > 0
-      ? `CPF top-up may save about ${formatCurrency(estimatedTaxSaving)} tax, but the cash is locked for retirement.`
+    monthlySurplus===null?"Forecast unavailable; reload Goals.":monthlySurplus>=0
+      ? `Next month has ${formatCurrency(monthlySurplus)} available for the Goals split, after budget and scheduled adjustments.`
+      : `Next month has ${formatCurrency(Math.abs(monthlySurplus))} uncovered shortfall in the Goals forecast.`,
+    values.cpfTopup > 0 && values.grossSalary>0
+      ? `Optional CPF top-up estimate: ${formatCurrency(estimatedTaxSaving)} tax saving; not included in Goals.`
       : "Delay CPF cash top-up until emergency cash is stable; it is useful, but it locks liquidity."
   ];
   list.innerHTML = items.map(item => `<li>${escapeHtml(item)}</li>`).join("");
@@ -703,13 +712,7 @@ function renderPlanGoalsTable() {
 function renderCpfGuidance(values, threeMonthBuffer, estimatedTaxSaving) {
   const guidance = document.getElementById("planCpfGuidance");
   if (!guidance) return;
-  if (values.freeCash < threeMonthBuffer) {
-    guidance.textContent = "I would not use cash for CPF top-up or voluntary housing refund yet. Your CPF is already handling housing monthly, and your cash buffer is the scarce part.";
-  } else if (values.cpfTopup > 0) {
-    guidance.textContent = `CPF top-up is reasonable to test once the buffer is covered. ${formatCurrency(values.cpfTopup)} top-up estimates about ${formatCurrency(estimatedTaxSaving)} tax saved, but it should be money you will not need back.`;
-  } else {
-    guidance.textContent = "Once cash buffer and near goals are covered, compare CPF SA top-up against low-cost investing. CPF gives certainty and tax relief; investing keeps more flexibility.";
-  }
+  guidance.textContent="CPF inputs here are optional estimates, not changes to your shared Goals forecast. Check assigned cash, pending claims and spending room on Goals before committing extra cash.";
 }
 
 function estimateSingaporeMarginalTaxRate(chargeableIncome) {

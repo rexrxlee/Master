@@ -64,14 +64,25 @@ window.calculateFinancePlanFromWorkbook = async function(workbook) {
   const override = localStorage.getItem("futureSalaryBudgetOverride");
   futureSalaryBudgetOverride = override !== null && override !== "" && Number.isFinite(Number(override)) && Number(override) >= 0
     ? Number(override) : null;
-  const position = computeDeployableBalance();
-  const emergencyGoal = readGoalsFromSheet(sheet).find(goal => accountKey(goal.name) === "emergency fund");
-  return {
-    freeCash: position.deployable,
-    monthlySpend: position.budgetPosition.total.allocated,
-    emergencyTarget: emergencyGoal ? emergencyGoal.target : null,
-    emergencyDeadline: emergencyGoal?.endDate || ""
-  };
+  historicalStats=computeHistoricalStats(allTxForGoals);
+  goalsData=readGoalsFromSheet(sheet);
+  loadIncomeBoosts(sheet);
+  return withGoalCalculationCache(()=>{
+    const position=computeDeployableBalance();
+    const emergencyGoal=goalsData.find(goal=>accountKey(goal.name)==="emergency fund");
+    const emergencyTarget=emergencyGoal?emergencyGoal.target*(1+(Number(emergencyGoal.goalBuffer)||0)/100):null;
+    const emergencySaved=emergencyGoal?Math.min(emergencyTarget,Math.max(0,Number(emergencyGoal.manualSaved)||0)+Math.max(0,getSavedViaTransactions(emergencyGoal.name))):0;
+    const model=buildGoalProjectionModel(18,60),next=model.monthLedger[1];
+    return {
+      freeCash:position.deployable,goalFunds:goalAssignableFunds(position),
+      assigned:goalsData.reduce((sum,g)=>sum+Math.max(0,Number(g.manualSaved)||0),0),
+      monthlySpend:position.budgetPosition.total.allocated,
+      nextSalary:next.salary,nextSalaryRecorded:next.recordedSalary>0,nextBudget:next.budget,
+      nextAdjustment:next.adjustment,nextAvailable:next.available,nextDeficit:next.carryOut,
+      nextMonth:model.fullLabels[1],salarySampleCount:historicalStats.salarySampleCount,
+      emergencyTarget,emergencySaved,emergencyDeadline:emergencyGoal?.endDate||""
+    };
+  });
 };
 
 async function loadGoalsPage(forceRefresh = false) {
