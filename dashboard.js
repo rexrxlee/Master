@@ -1497,15 +1497,3 @@ function formatKpiCurrency(value) {
     maximumFractionDigits: 2
   });
 }
-
-// Dashboard is read-only; refresh shared balances when returning to the tab.
-let dashboardLastVisibleRefresh=0;
-function refreshDashboardOnReturn(){
-  if(document.visibilityState==='hidden'||isExcelBusy()||Date.now()-dashboardLastVisibleRefresh<5000)return;
-  dashboardLastVisibleRefresh=Date.now();
-  loadDashboard(true);
-}
-if(typeof window!=='undefined'&&typeof document!=='undefined'&&window.addEventListener&&document.addEventListener){
-  window.addEventListener('focus',refreshDashboardOnReturn);
-  document.addEventListener('visibilitychange',refreshDashboardOnReturn);
-}

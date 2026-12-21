@@ -144,18 +144,6 @@ async function refreshTransactionHistory(){
   }catch(error){log('Could not refresh transactions: '+error.message);}
   finally{transactionRefreshInFlight=false;}
 }
-// Refresh a tab that was left open on another device without clearing drafts.
-let transactionLastVisibleRefresh=0;
-function refreshTransactionsOnReturn(){
-  if(document.visibilityState==='hidden'||isExcelBusy()||openEditPanel!==null||Date.now()-transactionLastVisibleRefresh<5000)return;
-  transactionLastVisibleRefresh=Date.now();
-  refreshTransactionHistory();
-}
-if(typeof window!=='undefined'&&typeof document!=='undefined'){
-  window.addEventListener('focus',refreshTransactionsOnReturn);
-  document.addEventListener('visibilitychange',refreshTransactionsOnReturn);
-}
-
 function rowToRecentTransaction(row, excelRowNumber) {
   return {
     _rowIndex: excelRowNumber,
