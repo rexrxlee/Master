@@ -55,8 +55,7 @@ window.calculateFinancePlanFromWorkbook = async function(workbook) {
   allAccounts = rows.slice(1)
     .map(row => ({ name: String(row[9] ?? "").trim(), type: String(row[10] ?? "Savings").trim() }))
     .filter(account => account.name);
-  goalSavingsAccts = String(sheet.AD2?.v ?? "").split("|").map(name => name.trim())
-    .filter(name => allAccounts.some(account => accountKey(account.name) === accountKey(name) && account.type === "Savings"));
+  goalSavingsAccts = CashRules.fundingAccounts(sheet.AD2?.v,allAccounts);
   refreshGoalBudgetSummaryFromSheet(sheet);
   allTxForGoals = readAllTx(transactions);
   savingsBalances = computeAccountBalances(allTxForGoals);
@@ -95,9 +94,7 @@ async function loadGoalsPage(forceRefresh = false) {
       .filter(a => a.name !== "");
 
     // Read which accounts are designated for goals
-    const acctCell = budgetSheet["AD2"];
-    const acctRaw  = acctCell ? String(acctCell.v ?? "").trim() : "";
-    goalSavingsAccts = acctRaw ? acctRaw.split("|").map(s=>s.trim()).filter(name => allAccounts.some(a => accountKey(a.name) === accountKey(name) && a.type === "Savings")) : [];
+    goalSavingsAccts = CashRules.fundingAccounts(budgetSheet.AD2?.v,allAccounts);
 
     // Budget totals from the freshly downloaded workbook.
     // Goals must always use the latest funding accounts / ending dates without
@@ -332,7 +329,7 @@ function goalAssignmentFunding(dep=computeDeployableBalance()) {
   const order=typeof getCompactFundingOrder==='function'?getCompactFundingOrder():goalsData.map((_,i)=>i);
   for(const i of order){const assigned=Math.max(0,Number(goalsData[i].manualSaved)||0);
     const fundedCash=Math.min(cash,assigned),fundedClaims=Math.min(claims,assigned-fundedCash);
-    parts[i]={cash:fundedCash,claims:fundedClaims};cash-=fundedCash;claims-=fundedClaims;
+    parts[i]={cash:fundedCash,claims:fundedClaims,unbacked:Math.max(0,assigned-fundedCash-fundedClaims)};cash-=fundedCash;claims-=fundedClaims;
   }
   return parts;
 }
@@ -524,15 +521,7 @@ function paymentMatchKey(row) {
 }
 
 function isSalaryIncomeRow(row) {
-  if (clean(row["Main Category"]).toLowerCase() !== "income") return false;
-
-  const subCategory = clean(row["Sub Category"]).toLowerCase();
-  if (subCategory === "salary") return true;
-
-  // Fallback for old rows that were named Salary before income subcategories existed.
-  if (subCategory) return false;
-  const transactionName = clean(row["Transaction"]).toLowerCase();
-  return transactionName === "salary";
+  return CashRules.isSalary(row);
 }
 
 // ─── Available Balance Calculation ────────────────────────────────
@@ -589,12 +578,13 @@ function calculateDeployableBalance() {
   // Step 4: future-dated salary is already in account balances, but should
   // not be treated as goal money until that month arrives.
   const futureSalaryHold = computeFutureSalaryHold();
-  const deployableBeforeFloor = afterCC - remainingBudgetReserve - futureSalaryHold.total;
-  const currentCashShortfall = Math.max(0, -deployableBeforeFloor);
-  const deployableAfterFutureBudget = Math.max(0, deployableBeforeFloor);
-  const futureSalaryGoalBuckets = buildFutureSalaryGoalBuckets(futureSalaryHold.details, deployableAfterFutureBudget);
-  const futureSalaryGoalBucketTotal = futureSalaryGoalBuckets.reduce((sum, item) => sum + item.goalBucket, 0);
-  const deployable = Math.max(0, deployableAfterFutureBudget - futureSalaryGoalBucketTotal);
+  const position = CashRules.cashPosition(rawSavings,ccOwed,unpaidGoalBills,remainingMonthlyExpenseBudget,futureSalaryHold);
+  const deployableBeforeFloor = position.before;
+  const currentCashShortfall = position.shortfall;
+  const deployableAfterFutureBudget = position.afterBudget;
+  const futureSalaryGoalBuckets = position.buckets;
+  const futureSalaryGoalBucketTotal = position.bucketTotal;
+  const deployable = position.cash;
 
   return {
     rawSavings,
@@ -640,11 +630,7 @@ function computeCurrentMonthBudgetPosition() {
 }
 
 function isBudgetItemActiveForMonth(row, monthDate) {
-  if (!row?.endDate) return true;
-  const end = new Date(row.endDate + "T23:59:59");
-  if (Number.isNaN(end.getTime())) return true;
-  const monthStart = new Date(monthDate.getFullYear(), monthDate.getMonth(), 1);
-  return end >= monthStart;
+  return CashRules.activeBudget(row,monthDate);
 }
 
 function computeBudgetPositionForMonth(monthDate) {
@@ -657,6 +643,8 @@ function computeBudgetPositionForMonth(monthDate) {
     return cat !== "income" && cat !== "transfer" && cat !== "saving goals";
   };
 
+  const categoryLabels=new Map();
+  const categoryKey=name=>clean(name).toLowerCase();
   const spentByType = {
     bills: new Map(),
     monthly: new Map()
@@ -674,7 +662,8 @@ function computeBudgetPositionForMonth(monthDate) {
     const impactAmount = getClaimAdjustedExpenseAmount(row);
     if (impactAmount === 0) return;
 
-    const subCategory = clean(row["Sub Category"]) || "(Uncategorised)";
+    const subCategory = categoryKey(row["Sub Category"]);
+    if(!categoryLabels.has(subCategory))categoryLabels.set(subCategory,clean(row["Sub Category"])||"(Uncategorised)");
     spentByType[bucket].set(
       subCategory,
       (spentByType[bucket].get(subCategory) || 0) + impactAmount
@@ -685,8 +674,9 @@ function computeBudgetPositionForMonth(monthDate) {
     const allocatedByCategory = new Map();
     const fundingByCategory = new Map();
     budgetRows.forEach(row => {
-      allocatedByCategory.set(row.category, (allocatedByCategory.get(row.category) || 0) + CashRules.budgetAmount(row,monthDate));
-      if (row.fundingAccount) fundingByCategory.set(row.category, row.fundingAccount);
+      const k=categoryKey(row.category);categoryLabels.set(k,row.category);
+      allocatedByCategory.set(k, (allocatedByCategory.get(k) || 0) + CashRules.budgetAmount(row,monthDate));
+      if (row.fundingAccount) fundingByCategory.set(k, row.fundingAccount);
     });
 
     const categoryNames = [...new Set([...allocatedByCategory.keys(), ...spentMap.keys()])];
@@ -702,7 +692,7 @@ function computeBudgetPositionForMonth(monthDate) {
       // monthly-expense budget before anything is considered available for Goals.
       const goalReserve = accountScope.reserve ? balance : 0;
       return {
-        category,
+        category:categoryLabels.get(category)||category,
         allocated,
         spent,
         balance,
@@ -721,8 +711,8 @@ function computeBudgetPositionForMonth(monthDate) {
     return { rows, allocated, spent, balance, goalReserve: Math.max(0, goalReserveRaw), goalReserveRaw, over: Math.max(0, spent - allocated) };
   };
 
-  const bills = buildSection("bills", (budgetSummary.billsRows || []).filter(row => isBudgetItemActiveForMonth(row, monthDate)), spentByType.bills);
-  const monthly = buildSection("monthly", (budgetSummary.monthlyRows || []).filter(row => isBudgetItemActiveForMonth(row, monthDate)), spentByType.monthly);
+  const bills = buildSection("bills", (budgetSummary.billsRows || []), spentByType.bills);
+  const monthly = buildSection("monthly", (budgetSummary.monthlyRows || []), spentByType.monthly);
   const total = {
     allocated: bills.allocated + monthly.allocated,
     spent: bills.spent + monthly.spent,
@@ -778,50 +768,9 @@ function getBudgetCategoryGoalAccountScope(type, category, targetYear, targetMon
 }
 
 function computeFutureSalaryHold() {
-   const today = new Date();
-  const currentMonthIndex = today.getFullYear() * 12 + today.getMonth();
-  const eligibleAccountKeys = new Set(goalSavingsAccts.map(accountKey));
-  const salaryByMonth = new Map();
-
-  allTxForGoals.forEach(row => {
-    const date = parseExcelDate(row["Date"]);
-    if (!date) return;
-
-    const monthIndex = date.getFullYear() * 12 + date.getMonth();
-    if (monthIndex <= currentMonthIndex) return;
-    if (!eligibleAccountKeys.has(accountKey(row["Account"]))) return;
-    if (!isSalaryIncomeRow(row)) return;
-
-    const amount = getAmount(row["Amount"]);
-    if (amount <= 0) return;
-
-    const key = monthKeyFromDate(date);
-    salaryByMonth.set(key, (salaryByMonth.get(key) || 0) + amount);
-  });
-
-  const details = [...salaryByMonth.entries()]
-    .sort(([a], [b]) => a.localeCompare(b))
-    .map(([monthKey, futureSalary]) => {
-      const [year, month] = monthKey.split("-").map(Number);
-      const budgetForMonth = Number.isFinite(year) && Number.isFinite(month)
-        ? computeFutureMonthBudgetReserve(new Date(year, month - 1, 1))
-        : budgetSummary.billsTotal + budgetSummary.monthlyTotal;
-      return {
-        monthKey,
-        label: formatMonthKeyLabel(monthKey),
-        futureSalary,
-        budgetForMonth,
-        budgetReserve: Math.min(futureSalary, Math.max(0, budgetForMonth)),
-        reserve: Math.min(futureSalary, Math.max(0, budgetForMonth))
-      };
-    })
-    .filter(item => item.reserve > 0);
-
-  return {
-    total: details.reduce((sum, item) => sum + item.reserve, 0),
-    futureSalary: [...salaryByMonth.values()].reduce((sum, amount) => sum + amount, 0),
-    details
-  };
+   const hold=CashRules.futureSalaryHold(allTxForGoals,goalSavingsAccts,parseExcelDate,isSalaryIncomeRow,computeFutureMonthBudgetReserve);
+  hold.details=hold.details.map(item=>({...item,label:formatMonthKeyLabel(item.monthKey)}));
+  return hold;
 }
 
 function computeFutureMonthBudgetReserve(monthDate) {
@@ -833,19 +782,7 @@ function calculateFutureMonthBudgetReserve(monthDate) {
 }
 
 function getFutureMonthBudgetBreakdown(monthDate) {
-  const activeGoalBills = (budgetSummary.billsRows || [])
-    .filter(row => isBudgetItemActiveForMonth(row, monthDate))
-    .filter(row => CashRules.protectsBill(row.fundingAccount, goalSavingsAccts, allAccounts));
-
-  // Monthly Expenses remain a shared reserve because their actual payment
-  // account varies transaction by transaction. Ending dates still apply.
-  const activeMonthlyExpenses = (budgetSummary.monthlyRows || [])
-    .filter(row => isBudgetItemActiveForMonth(row, monthDate));
-
-  const total = [...activeGoalBills, ...activeMonthlyExpenses]
-    .reduce((sum, row) => sum + CashRules.budgetAmount(row,monthDate), 0);
-
-  return { total: Math.max(0, total), bills: activeGoalBills.map(row=>({...row,allocated:CashRules.budgetAmount(row,monthDate)})), monthly: activeMonthlyExpenses.map(row=>({...row,allocated:CashRules.budgetAmount(row,monthDate)})) };
+  return CashRules.futureBudget(monthDate,budgetSummary.billsRows||[],budgetSummary.monthlyRows||[],goalSavingsAccts,allAccounts);
 }
 
 function setHoldFutureSalaryBudget(enabled) {
@@ -2444,7 +2381,7 @@ function buildSingleDeadlineGoalProjectionModel(minMonths = 18, maxMonths = 48) 
     ])
   );
 
-  let deficitCarry = Math.max(0, Number(depForTimeline.currentCashShortfall) || 0);
+  let deficitCarry = Math.max(0, Number(depForTimeline.currentCashShortfall) || 0) + Math.max(0, (CashRules.cents(manualAssignedNow)-CashRules.cents(goalAssignableFunds(depForTimeline)))/100);
 
   function allocateToGoal(gs, gi, m, amount, source="base", targetCap=gs.effectiveTarget) {
     if(gs.recurringParent && m>gs.recurringCutoffMo)return 0;
