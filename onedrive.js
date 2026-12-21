@@ -21,6 +21,9 @@ let workbookDownloadPromise = null;
 let excelWriteQueue = Promise.resolve();
 let excelCacheGeneration = 0;
 let excelCacheQueue = Promise.resolve();
+let excelSnapshotBytes = null, excelSnapshotBook = null;
+let excelObservedCells = new Map();
+let excelExclusiveActive = false;
 
 const EXCEL_CACHE_NAME = "fintrack-workbook-v2";
 const EXCEL_CACHE_MAX_AGE_MS = 2 * 60 * 1000;
@@ -32,6 +35,16 @@ const EXCEL_BUSY_ACTIONS = {
   loadAccountsPage: "Loading accounts from Excel...",
   loadSetupPage: "Loading setup from Excel...",
   loadAddTransactionPage: "Loading transactions from Excel...",
+  refreshTransactionHistory: "Refreshing transactions from Excel...",
+  markClaimed: "Checking and recording claim in Excel...",
+  saveTransaction: "Checking and saving transaction...",
+  saveIncome: "Checking and saving income...",
+  saveTransfer: "Checking and saving transfer...",
+  saveCcPayment: "Checking and saving payment...",
+  saveGoalExpense: "Checking and saving goal expense...",
+  assignClaimAccount: "Saving claim account...",
+  saveRow: "Checking and saving transaction...",
+  deleteRow: "Checking and deleting transaction...",
   loadGoalsPage: "Loading goals from Excel...",
   saveBudgetSetupToExcel: "Autosaving budget to Excel...",
   saveAccountsToExcel: "Autosaving accounts to Excel...",
@@ -310,7 +323,9 @@ async function excelRangeRequest(url, token, method='GET', body) {
 
 async function graphFetch(url, token) {
   return withExcelBusy("Reading from Excel...", async () => {
-    const response = await excelRangeRequest(url, token);
+    const response = !excelExclusiveActive && /\/workbook(?:\/|$)/.test(url)
+      ? await excelRequest(url,{method:'GET',headers:{Authorization:`Bearer ${token}`}},true)
+      : await excelRangeRequest(url, token);
 
     return response;
   });
@@ -489,17 +504,15 @@ async function downloadExcelFile(forceRefresh = false) {
   await excelWriteQueue;
   const download=withExcelFileLock(async()=>{
     return withExcelBusy('Loading from Excel...',async()=>{
-      if(!forceRefresh){
-        let cached=null;try{cached=await readExcelDownloadCache();}catch(_){}
-        if(cached)return reconcileExcelDownload(cached,false);
-      }
-      const generation=excelCacheGeneration,token=await getToken();
+      // Browser-only caches cannot observe a save on another PC. Always fetch
+      // the latest OneDrive snapshot; only simultaneous in-page loads coalesce.
+      const token=await getToken();
       if(!token)throw new Error('No access token available yet. Please wait for login redirect to complete.');
       const bytes=await downloadExcelBytes(getEncodedExcelPath(),token);
       const reconciled=await reconcileExcelDownload(bytes,true);
-      // Cache the untouched server snapshot: patched copies must not be mistaken
-      // for proof that the downloadable file has caught up with Excel edits.
-      if(generation===excelCacheGeneration){try{await storeExcelDownloadCache(bytes,Date.now(),generation);}catch(_){}}
+      excelSnapshotBytes=reconciled;
+      excelSnapshotBook=null;
+      excelObservedCells=new Map();
       return reconciled;
     });
   });
@@ -507,7 +520,7 @@ async function downloadExcelFile(forceRefresh = false) {
   try{return await download;}finally{if(workbookDownloadPromise===download)workbookDownloadPromise=null;}
 }
 
-async function readExcelRange(sheetName, rangeAddress) {
+async function readExcelRangeNow(sheetName, rangeAddress) {
   return withExcelBusy("Reading from Excel...", async () => {
     const token = await getToken();
 
@@ -526,8 +539,124 @@ async function readExcelRange(sheetName, rangeAddress) {
       rangeAddress +
       "')";
 
-    return graphGetJson(url, token);
+    if(excelExclusiveActive) return graphGetJson(url, token);
+    return (await excelRequest(url,{method:'GET',headers:{Authorization:`Bearer ${token}`}},true)).json();
   });
+}
+
+async function readExcelRange(sheetName, rangeAddress) {
+  const live=await readExcelRangeNow(sheetName,rangeAddress);
+  rememberExcelRange(sheetName,rangeAddress,live.values||[]);
+  return live;
+}
+
+function excelCellKey(sheet,r,c){return sheet+'\u001f'+r+':'+c;}
+function excelRangeCells(sheet,address,values,callback){
+  const origin=XLSX.utils.decode_cell(address.split(':')[0].replace(/\$/g,''));
+  values.forEach((row,r)=>row.forEach((value,c)=>callback(excelCellKey(sheet,origin.r+r,origin.c+c),origin.r+r,origin.c+c,value)));
+}
+function rememberExcelRange(sheet,address,values){
+  excelRangeCells(sheet,address,values,(key,r,c,value)=>excelObservedCells.set(key,value??''));
+}
+function expectedExcelCell(sheet,r,c,key){
+  if(excelObservedCells.has(key))return {known:true,value:excelObservedCells.get(key)};
+  if(!excelSnapshotBytes)return {known:false,value:''};
+  if(!excelSnapshotBook)excelSnapshotBook=XLSX.read(excelSnapshotBytes,{type:'array'});
+  const ws=excelSnapshotBook.Sheets[sheet];
+  return {known:!!ws,value:ws?.[XLSX.utils.encode_cell({r,c})]?.v??''};
+}
+
+// A named folder is an atomic shared mutex in OneDrive: requesting the same
+// name with conflict=fail cannot acquire a second lock on a different PC.
+// Never steal an abandoned lock; no expiry can safely prove a write stopped.
+const EXCEL_SHARED_LOCK_NAME='Fintrack-'+CONFIG.filePath?.replace(/[^a-zA-Z0-9_-]/g,'-')+'-write-lock';
+async function acquireExcelSharedLock(token){
+  const url='https://graph.microsoft.com/v1.0/me/drive/root/children';
+  for(let attempt=0;attempt<8;attempt++){
+    const res=await fetch(url,{method:'POST',headers:{Authorization:`Bearer ${token}`,'Content-Type':'application/json'},
+      body:JSON.stringify({name:EXCEL_SHARED_LOCK_NAME,folder:{},'@microsoft.graph.conflictBehavior':'fail'})});
+    if(res.ok){
+      const item=await res.json();
+      if(!item.id||item.name!==EXCEL_SHARED_LOCK_NAME)throw Error('OneDrive did not confirm the shared save lock. No workbook changes were made.');
+      return item.id;
+    }
+    if(res.status!==409)throw Error('Could not acquire the OneDrive save lock (HTTP '+res.status+'). No changes were made.');
+    if(attempt<7){setExcelBusyMessage('Another device is saving in Fintrack. Waiting…');await excelPause(1250);}
+  }
+  throw Error('Another device is saving, or a previous save was interrupted. Reload after it finishes. If no device is saving and the lock persists, remove the empty '+EXCEL_SHARED_LOCK_NAME+' folder in OneDrive, then reload.');
+}
+async function releaseExcelSharedLock(token,id){
+  const res=await fetch('https://graph.microsoft.com/v1.0/me/drive/items/'+encodeURIComponent(id),{method:'DELETE',headers:{Authorization:`Bearer ${token}`}});
+  if(!res.ok&&res.status!==404)throw Error('OneDrive did not release the save lock. Changes may be saved; do not retry until the lock is checked.');
+}
+async function closeExcelWriteSession(token){
+  const current=excelSession;excelSession=null;
+  if(!current)return;
+  await excelRequest(current.base+'/closeSession',{method:'POST',headers:{Authorization:`Bearer ${token}`,'workbook-session-id':current.id}},false);
+}
+function withExcelWriteTransaction(work){
+  const write=excelWriteQueue.then(()=>withExcelFileLock(()=>withExcelBusy('Checking OneDrive before saving…',async()=>{
+    const token=await getToken();
+    if(!token)throw Error('No access token available. Reload after signing in.');
+    const id=await acquireExcelSharedLock(token);
+    excelSession=null;excelExclusiveActive=true;
+    let result, failure;
+    try{await invalidateExcelDownloadCache();result=await work();}
+    catch(err){failure=err;}
+    finally{
+      excelExclusiveActive=false;
+      try{await closeExcelWriteSession(token);}catch(err){if(!failure)failure=err;}
+      try{await releaseExcelSharedLock(token,id);}catch(err){if(!failure)failure=err;}
+    }
+    if(failure)throw failure;
+    return result;
+  })));
+  excelWriteQueue=write.catch(()=>{});
+  return write;
+}
+async function verifyExcelRangeUnchanged(update,alreadyTouched=new Set()){
+  const live=await readExcelRangeNow(update.sheetName,update.rangeAddress);
+  const origin=XLSX.utils.decode_cell(update.rangeAddress.split(':')[0].replace(/\$/g,''));
+  excelRangeCells(update.sheetName,update.rangeAddress,update.values,(key,r,c,desired)=>{
+    if(alreadyTouched.has(key))return;
+    const actual=live.values?.[r-origin.r]?.[c-origin.c]??'';
+    const expected=expectedExcelCell(update.sheetName,r,c,key);
+    if(!excelCellEqual(actual,expected.value)&&!excelCellEqual(actual,desired)){
+      throw Error('Another device changed '+update.sheetName+' '+update.rangeAddress+'. No conflicting cells were overwritten. Reload and review before saving again.');
+    }
+  });
+}
+async function writeVerifiedExcelRange(sheetName,rangeAddress,values){
+  const update={sheetName,rangeAddress,values};
+  recordExcelRecentRange(update);
+  const result=await writeExcelRangeNow(sheetName,rangeAddress,values);
+  const live=await readExcelRangeNow(sheetName,rangeAddress);
+  if(!excelValuesMatch(live.values,values))throw Error('Save could not be verified in Excel. Some changes may already be saved. Reload before retrying.');
+  rememberExcelRange(sheetName,rangeAddress,live.values);
+  return result;
+}
+async function nextLiveTransactionRow(){
+  const token=await getToken();
+  const url="https://graph.microsoft.com/v1.0/me/drive/root:/"+getEncodedExcelPath()+":/workbook/worksheets('"+CONFIG.sheetName.replace(/'/g,"''")+"')/usedRange(valuesOnly=true)?$select=rowIndex,rowCount";
+  const used=await graphGetJson(url,token);
+  const row=Number(used.rowIndex)+Number(used.rowCount)+1;
+  if(!Number.isInteger(row)||row<2||row>1048576)throw Error('Could not determine a safe next transaction row.');
+  return row;
+}
+async function appendExcelRowsNow(rows){
+  const count=Math.max(...rows.map(row=>row.length));
+  if(!rows.length||count<1||count>26)throw Error('Invalid transaction rows.');
+  const first=await nextLiveTransactionRow(), last=first+rows.length-1;
+  if(last>1048576)throw Error('Transaction sheet is full.');
+  const check=await readExcelRangeNow(CONFIG.sheetName,`A${first}:L${last}`);
+  if(check.values?.some(row=>row.some(v=>v!==''&&v!=null)))throw Error('Transaction rows are not empty. Reload and retry.');
+  const end=String.fromCharCode(64+count);
+  await writeVerifiedExcelRange(CONFIG.sheetName,`A${first}:${end}${last}`,rows);
+  return first;
+}
+function appendExcelRows(rows){
+  const snapshot=rows.map(row=>row.slice());
+  return withExcelWriteTransaction(()=>appendExcelRowsNow(snapshot));
 }
 
 function writeExcelRange(sheetName, rangeAddress, values) {
@@ -535,24 +664,19 @@ function writeExcelRange(sheetName, rangeAddress, values) {
 }
 
 function writeExcelRanges(updates) {
-  // Snapshot edits before queuing; one workbook rebuild per save, not per range.
-  const pending = updates.map(update => ({ ...update, values: update.values.map(row => row.slice()) }));
-  const write = excelWriteQueue.then(()=>withExcelFileLock(async()=>{
-    // Persist range markers before sending edits, including partially failed batches.
-    // A reload must verify their live values, never quietly use a stale snapshot.
-    for(const update of pending)recordExcelRecentRange(update);
-    await invalidateExcelDownloadCache();
-    const results=[];
+  const pending=updates.map(update=>({...update,values:update.values.map(row=>row.slice())}));
+  return withExcelWriteTransaction(async()=>{
+    // Validate the whole batch before mutating any cells. A repeated range in
+    // one batch (e.g. tax recovery journal) is intentional, not a stale edit.
+    const touched=new Set();
     for(const update of pending){
-      const result=await writeExcelRangeNow(update.sheetName,update.rangeAddress,update.values);
-      const live=await readExcelRange(update.sheetName,update.rangeAddress);
-      if(!excelValuesMatch(live.values,update.values))throw new Error('Save could not be verified in Excel. Some changes may already be saved. Reload before retrying.');
-      results.push(result);
+      await verifyExcelRangeUnchanged(update,touched);
+      excelRangeCells(update.sheetName,update.rangeAddress,update.values,key=>touched.add(key));
     }
+    const results=[];
+    for(const update of pending)results.push(await writeVerifiedExcelRange(update.sheetName,update.rangeAddress,update.values));
     return results;
-  }));
-  excelWriteQueue = write.catch(() => {});
-  return write;
+  });
 }
 
 async function writeExcelRangeNow(sheetName, rangeAddress, values) {
