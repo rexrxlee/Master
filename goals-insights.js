@@ -54,13 +54,13 @@ function goalChartRows(model,end){
     : [{...g,group:goalDisplayGroup(g,i),allocation:model.allocationData?.[i]||[]}]).sort((a,b)=>(a.group==='Needs'?0:1)-(b.group==='Needs'?0:1));
 }
 function goalForecastChart(model, axisEnd=null) {
-  const end=axisEnd||goalTimelineEnd(model), cell=104, left=218;
+  const end=axisEnd||goalTimelineEnd(model), cell=104, left=218, rowHeight=82;
   const chartRows=goalChartRows(model,end);
-  const width=left+(end+1)*cell+12,height=100+chartRows.length*54+new Set(chartRows.map(g=>g.group)).size*30;
+  const width=left+(end+1)*cell+12,height=100+chartRows.length*rowHeight+new Set(chartRows.map(g=>g.group)).size*30;
   const money=v=>escapeHtml(formatCurrency(v));
   const opening=g=>g.insuranceMilestones?g.insuranceMilestones.reduce((sum,m)=>sum+(m.initialSaved||0),0):Number(g.initialSaved||0);
   const amounts=chartRows.map((g,i)=>Array.from({length:end+1},(_,m)=>Math.round((Math.max(0,g.allocation?.[m]||0)+(m===0?opening(g):0))*100)));
-  let svg=`<svg style="width:${width}px;max-width:none" viewBox="0 0 ${width} ${height}" role="img" aria-label="Monthly goal contributions, with totals above each month">`;
+  let svg=`<svg style="width:${width}px;max-width:none" viewBox="0 0 ${width} ${height}" role="img" aria-label="Monthly goal contributions, with saved amounts, percentage progress and totals above each month">`;
   svg+='<text x="8" y="25">Goal / funding timing</text><text x="8" y="48">Assigned now + forecast →</text>';
   for(let m=0;m<=end;m++){
     const x=left+m*cell,total=amounts.reduce((sum,row)=>sum+row[m],0)/100;
@@ -69,21 +69,27 @@ function goalForecastChart(model, axisEnd=null) {
   let previousGroup=null,groupOffset=0;
   chartRows.forEach((g,i)=>{
     if(g.group!==previousGroup){
-      const headerY=70+i*54+groupOffset;
+      const headerY=70+i*rowHeight+groupOffset;
       svg+=`<rect x="0" y="${headerY-10}" width="${width}" height="24" rx="4" fill="${g.group==='Needs'?'#e7f1ed':'#f0eef7'}"/><text x="8" y="${headerY+6}" style="font-weight:700;fill:#294b43">${g.group}</text>`;
       groupOffset+=30;previousGroup=g.group;
     }
-    const y=70+i*54+groupOffset,done=g.completedAt,deadline=g.deadlineMo;
+    const y=70+i*rowHeight+groupOffset,done=g.completedAt,deadline=g.deadlineMo;
     const late=done===null||(deadline!==null&&done>deadline)||g.insuranceMilestones?.some(m=>m.inRange&&m.gap>.005),color=late?'#b9514e':'#18786b';
-    const initial=g.insuranceMilestones?g.insuranceMilestones.reduce((sum,m)=>sum+(m.initialSaved||0),0):g.initialSaved;
+    // Show opening assignments only, not proposed or future contributions.
+    const initial=Math.max(0,opening(g)||0),target=Math.max(0,Number(g.effectiveTarget)||0);
+    const ratio=target>0?initial/target:0;
+    const percent=target>0?(ratio<1?Math.min(99.9,Math.round(ratio*1000)/10):Math.round(ratio*1000)/10):null;
+    const percentLabel=percent===null?'—':percent+'%';
+    const barWidth=152,filled=barWidth*Math.min(1,ratio);
     svg+=`<text x="8" y="${y+16}">${escapeHtml(g.name)}</text><text x="8" y="${y+37}" style="font-size:10px">${escapeHtml(g.insuranceMilestones?goalScenarioOutcome(g,i,model).label:goalTiming(g,model))}</text>`;
+    svg+=`<text x="8" y="${y+52}" style="font-size:11px;font-weight:600">Saved ${money(initial)} / ${money(target)}</text><rect x="8" y="${y+59}" width="${barWidth}" height="6" rx="3" fill="#e1e9e7"/>${filled>0?`<rect x="8" y="${y+59}" width="${filled}" height="6" rx="3" fill="#18786b"/>`:''}<text x="${left-8}" y="${y+66}" text-anchor="end" style="font-size:10px;font-weight:600;fill:#18786b">${percentLabel}</text>`;
     if(deadline!==null)svg+=`<rect x="${left}" y="${y-3}" width="${(Math.max(0,Math.min(end,deadline))+1)*cell-4}" height="32" rx="5" fill="none" stroke="#738b83" stroke-width="1.5" stroke-dasharray="3 5"/>`;
     for(let m=0;m<=end;m++){
       const value=amounts[i][m]/100,x=left+m*cell;
       svg+=`<rect x="${x+3}" y="${y+1}" width="${cell-10}" height="24" rx="4" fill="${value>0?color:'#f3f6f5'}"/><text x="${x+cell/2-2}" y="${y+17}" text-anchor="middle" style="fill:${value>0?'#fff':'#83958f'};font-size:11px">${value>0?money(value):'—'}</text>`;
     }
   });
-  return `<div class="gi-chart gi-monthly-chart">${svg}</svg></div><p class="gc-note">Scroll horizontally for later months. Each solid chunk shows the <b>assigned cash (current month) or forecast contribution (future months)</b>; totals above sum the goal chunks below. Current assignments include cash and pending claims, counted once in the current month; they are not new income or a history of past deposits. Dotted outlines mark target months. Insurance and annual property tax are split by payment year, limited to the earliest unpaid payment year and the following year. Each payment checkpoint is checked separately; later obligations are outside this forecast, not cancelled. Zero contributions are shown as —. Slider changes are temporary previews.</p>`;
+  return `<div class="gi-chart gi-monthly-chart">${svg}</svg></div><p class="gc-note">Scroll horizontally for later months. Each solid chunk shows the <b>assigned cash (current month) or forecast contribution (future months)</b>; totals above sum the goal chunks below. Saved amounts and mini progress bars show current assignments (including expected claims) against the target including any buffer, excluding future contributions. Current assignments are counted once in the current month; they are not new income or a history of past deposits. Dotted outlines mark target months. Insurance and annual property tax are split by payment year, limited to the earliest unpaid payment year and the following year. Each payment checkpoint is checked separately; later obligations are outside this forecast, not cancelled. Zero contributions are shown as —. Slider changes are temporary previews.</p>`;
 }
 function goalScenarioOutcome(g,i,model) {
   const deadline=g.deadlineMo, done=g.completedAt;
