@@ -24,6 +24,11 @@ let excelCacheQueue = Promise.resolve();
 let excelSnapshotBytes = null, excelSnapshotBook = null;
 let excelObservedCells = new Map();
 let excelExclusiveActive = false;
+let excelViewRevision = null;
+let excelViewGeneration = 0;
+let excelLastRevisionCheck = 0;
+let excelRevisionCheckInFlight = false;
+const EXCEL_REVISION_CHECK_MS = 60 * 1000;
 
 const EXCEL_CACHE_NAME = "fintrack-workbook-v2";
 const EXCEL_CACHE_MAX_AGE_MS = 2 * 60 * 1000;
@@ -473,13 +478,84 @@ async function invalidateExcelDownloadCache() {
   await excelCacheQueue;
 }
 
+// Metadata-only checks deliberately never call downloadExcelFile(), re-render
+// a page, modify the observed-cell baseline, or use the blocking Excel UI.
+function excelMetadataRevision(metadata) {
+  const tag = metadata?.cTag || metadata?.eTag;
+  return typeof tag === "string" && tag ? JSON.stringify([metadata.id || "", tag]) : null;
+}
+
+function setExcelUpdateNotice(visible) {
+  if (!document.body) return;
+  let notice = document.getElementById("excelUpdateNotice");
+  if (!visible && !notice) return;
+  if (!notice) {
+    notice = document.createElement("div");
+    notice.id = "excelUpdateNotice";
+    notice.setAttribute("role", "status");
+    notice.setAttribute("aria-live", "polite");
+    notice.style.cssText = "position:fixed;bottom:27px;right:12px;z-index:20;pointer-events:none;max-width:calc(100vw - 24px);padding:5px 9px;border:1px solid #b5d5cc;border-radius:6px;background:#edf7f3;color:#28574f;font:12px/1.4 system-ui,sans-serif";
+    document.body.appendChild(notice);
+  }
+  if (notice.hidden === !visible && notice.textContent === (visible ? "Excel updated · Reload when ready" : "")) return;
+  notice.hidden = !visible;
+  notice.textContent = visible ? "Excel updated · Reload when ready" : "";
+}
+
+function rememberExcelViewRevision(revision) {
+  excelViewRevision = revision;
+  excelViewGeneration++;
+  excelLastRevisionCheck = Date.now();
+  setExcelUpdateNotice(false);
+}
+
+async function checkExcelRevisionInBackground() {
+  if (document.visibilityState === "hidden" || !msalReady || !excelViewRevision ||
+      isExcelBusy() || excelExclusiveActive || workbookDownloadPromise ||
+      excelRevisionCheckInFlight || Date.now() - excelLastRevisionCheck < EXCEL_REVISION_CHECK_MS) return;
+  const generation = excelViewGeneration;
+  const cacheGeneration = excelCacheGeneration;
+  const stillCurrent = () => generation === excelViewGeneration && cacheGeneration === excelCacheGeneration &&
+    !isExcelBusy() && !excelExclusiveActive && !workbookDownloadPromise && document.visibilityState !== "hidden";
+  excelLastRevisionCheck = Date.now();
+  excelRevisionCheckInFlight = true;
+  try {
+    const account = msalInstance.getActiveAccount();
+    if (!account) return;
+    // Never redirect or prompt for login during a background check.
+    const result = await msalInstance.acquireTokenSilent({scopes: CONFIG.scopes, account});
+    if (!result.accessToken || !stillCurrent()) return;
+    const url = "https://graph.microsoft.com/v1.0/me/drive/root:/" +
+      getEncodedExcelPath() + "?$select=id,cTag,eTag";
+    const response = await fetch(url, {method:"GET", cache:"no-store",
+      headers:{Authorization:"Bearer " + result.accessToken}});
+    if (!response.ok) return;
+    const revision = excelMetadataRevision(await response.json());
+    if (stillCurrent() && revision && revision !== excelViewRevision) {
+      setExcelUpdateNotice(true);
+    }
+  } catch (_) {
+    // Offline, expired login, and throttling are non-disruptive. A later
+    // check or an explicit user reload will retry; never change the baseline.
+  } finally {
+    excelRevisionCheckInFlight = false;
+  }
+}
+
+window.addEventListener("focus", checkExcelRevisionInBackground);
+document.addEventListener("visibilitychange", checkExcelRevisionInBackground);
+if (typeof window.setInterval === "function") {
+  window.setInterval(checkExcelRevisionInBackground, EXCEL_REVISION_CHECK_MS);
+}
+
 // Graph /content redirects cannot reliably follow an authenticated CORS
 // preflight in browsers. Resolve a short-lived download URL via metadata,
 // then fetch bytes without forwarding the Graph bearer token.
-async function downloadExcelBytes(encodedPath, token) {
+async function downloadExcelBytes(encodedPath, token, onMetadata) {
   const metadataUrl = "https://graph.microsoft.com/v1.0/me/drive/root:/" +
     encodedPath;
   const metadata = await graphGetJson(metadataUrl, token);
+  if (onMetadata) onMetadata(metadata);
   const downloadUrl = metadata["@microsoft.graph.downloadUrl"];
   if (typeof downloadUrl !== "string" || !downloadUrl.startsWith("https://")) {
     throw new Error("OneDrive did not provide a workbook download link. Please retry loading.");
@@ -508,11 +584,13 @@ async function downloadExcelFile(forceRefresh = false) {
       // the latest OneDrive snapshot; only simultaneous in-page loads coalesce.
       const token=await getToken();
       if(!token)throw new Error('No access token available yet. Please wait for login redirect to complete.');
-      const bytes=await downloadExcelBytes(getEncodedExcelPath(),token);
+      let revision = null;
+      const bytes=await downloadExcelBytes(getEncodedExcelPath(),token,metadata=>{revision=excelMetadataRevision(metadata);});
       const reconciled=await reconcileExcelDownload(bytes,true);
       excelSnapshotBytes=reconciled;
       excelSnapshotBook=null;
       excelObservedCells=new Map();
+      rememberExcelViewRevision(revision);
       return reconciled;
     });
   });
