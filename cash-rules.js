@@ -38,7 +38,7 @@ const CashRules = (() => {
   function budgetAmount(row,date=new Date()){
     if(!activeBudget(row,date))return 0;
     const value=row.monthOverrides?.[budgetMonth(date)];
-    return value!==undefined&&value!==null&&value!==''&&Number.isFinite(Number(value))&&Number(value)>=0?Number(value):Number(row.allocated)||0;
+    return value!==undefined&&value!==null&&value!==''&&Number.isFinite(Number(value))&&Number(value)>=0?Number(value):Math.max(0,Number(row.allocated)||0);
   }
   function planningTotal(cash,claims){return (cents(cash)+cents(claims))/100;}
 
@@ -55,12 +55,48 @@ const CashRules = (() => {
     const selected=new Set(String(value??'').split('|').map(key).filter(Boolean));
     return accounts.filter(a=>key(a.type||'Savings')==='savings'&&selected.has(key(a.name))).map(a=>String(a.name).trim());
   }
-  function futureBudget(monthDate,bills,monthly,selected,accounts){
+  // Future-dated expenses are already included in account balances. Reserve only
+  // the unpaid part of those months' budgets, just as for the current month.
+  function futureSpending(rows,parseDate,expenseImpact,today=new Date()){
+    const months=new Map(),current=budgetMonth(today);
+    for(const row of rows){
+      const type=key(row["Main Category"]);
+      if(type!=="bills"&&type!=="monthly expenses")continue;
+      const date=parseDate(row.Date);
+      if(!date||budgetMonth(date)<=current)continue;
+      const month=budgetMonth(date),category=key(row["Sub Category"]);
+      if(!months.has(month))months.set(month,new Map());
+      const map=months.get(month),id=type+"|"+category;
+      map.set(id,(map.get(id)||0)+cents(expenseImpact(row)));
+    }
+    return months;
+  }
+  function futureBudget(monthDate,bills,monthly,selected,accounts,spending){
     const active=row=>activeBudget(row,monthDate);
-    const effective=row=>({...row,allocated:budgetAmount(row,monthDate)});
-    const billRows=bills.filter(active).filter(r=>protectsBill(r.fundingAccount,selected,accounts)).map(effective);
-    const monthlyRows=monthly.filter(active).map(effective);
-    return {bills:billRows,monthly:monthlyRows,total:Math.max(0,[...billRows,...monthlyRows].reduce((sum,r)=>sum+cents(r.allocated),0))/100};
+    const booked=spending?.get(budgetMonth(monthDate))||new Map();
+    const build=(rows,type)=>{
+      const grouped=new Map();
+      for(const row of rows){
+        const category=key(row.category);
+        if(!grouped.has(category))grouped.set(category,{...row,allocated:0});
+        grouped.get(category).allocated+=budgetAmount(row,monthDate);
+      }
+      const result=[...grouped.values()].map(row=>{
+        const spent=(booked.get(type+"|"+key(row.category))||0)/100;
+        return {...row,spent,balance:(cents(row.allocated)-cents(spent))/100};
+      });
+      // Unbudgeted monthly expenses still consume the shared monthly pot.
+      if(type==="monthly expenses")for(const [id,spent] of booked){
+        if(!id.startsWith(type+"|"))continue;
+        const category=id.slice(type.length+1);
+        if(!grouped.has(category))result.push({category:category||"(Uncategorised)",allocated:0,spent:spent/100,balance:-spent/100});
+      }
+      return result;
+    };
+    const billRows=build(bills.filter(active).filter(r=>protectsBill(r.fundingAccount,selected,accounts)),"bills");
+    const monthlyRows=build(monthly.filter(active),"monthly expenses");
+    const total=planningTotal(billRows.reduce((sum,r)=>sum+Math.max(0,cents(r.balance)),0)/100,monthlyReserve(monthlyRows));
+    return {bills:billRows,monthly:monthlyRows,total};
   }
   function futureSalaryHold(rows,selected,parseDate,isSalary,budgetForMonth,today=new Date()){
     const names=new Set(selected.map(key)), months=new Map(), current=budgetMonth(today);
@@ -88,5 +124,5 @@ const CashRules = (() => {
     return {before:before/100,shortfall:Math.max(0,-before)/100,afterBudget:Math.max(0,before)/100,buckets,bucketTotal:(Math.max(0,before)-remaining)/100,cash:remaining/100};
   }
   function isSalary(row){return key(row["Main Category"])==="income"&&(key(row["Sub Category"])==="salary"||(!key(row["Sub Category"])&&key(row.Transaction)==="salary"));}
-  return {activeBudget,isSalary,fundingAccounts,futureBudget,futureSalaryHold,cashPosition,budgetMonth,budgetAmount,planningTotal,cents,cardDebt,protectsBill,billReserve,monthlyReserve,pendingClaims};
+  return {activeBudget,isSalary,fundingAccounts,futureSpending,futureBudget,futureSalaryHold,cashPosition,budgetMonth,budgetAmount,planningTotal,cents,cardDebt,protectsBill,billReserve,monthlyReserve,pendingClaims};
 })();

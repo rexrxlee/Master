@@ -26,7 +26,7 @@ assert.equal(m.goalState[0].insuranceGap,0);
 assert.equal(m.goalState[0].initialSaved,1000);
 assert.ok(m.goalState[0].insuranceMilestones.some(x=>!x.current),'Annual renewals included');
 assert.ok(m.poolBoost.every(x=>x===0),'No hidden double deductions');
-for(let month=0;month<m.MONTHS;month++)assert.ok(m.allocationData.reduce((s,row)=>s+row[month],0)<=1000.001,'Shared pool cannot be overspent');
+for(let month=0;month<m.MONTHS;month++)assert.ok(m.allocationData.reduce((s,row)=>s+row[month],0)<=1000.001+m.monthLedger[month].surplusIn,'Shared pool plus previously unused funds cannot be overspent');
 const current=m.goalState[0].insuranceMilestones.filter(x=>x.current);
 assert.equal(current[0].fundBy,'2027-04-30');assert.equal(current[1].fundBy,'2027-07-31');
 assert.ok(current.every(x=>x.gap<.01));

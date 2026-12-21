@@ -59,7 +59,7 @@ function goalForecastChart(model, axisEnd=null) {
   const width=left+(end+1)*cell+12,height=100+chartRows.length*rowHeight+new Set(chartRows.map(g=>g.group)).size*30;
   const money=v=>escapeHtml(formatCurrency(v));
   const opening=g=>g.insuranceMilestones?g.insuranceMilestones.reduce((sum,m)=>sum+(m.initialSaved||0),0):Number(g.initialSaved||0);
-  const amounts=chartRows.map((g,i)=>Array.from({length:end+1},(_,m)=>Math.round((Math.max(0,g.allocation?.[m]||0)+(m===0?opening(g):0))*100)));
+  const amounts=chartRows.map((g,i)=>Array.from({length:end+1},(_,m)=>Math.round((Math.max(0,g.allocation?.[m]||0)+(m===0?Math.max(0,Number(g.manualAssigned??opening(g))):0))*100)));
   let svg=`<svg style="width:${width}px;max-width:none" viewBox="0 0 ${width} ${height}" role="img" aria-label="Monthly goal contributions, with saved amounts, percentage progress and totals above each month">`;
   svg+='<text x="8" y="25">Goal / funding timing</text><text x="8" y="48">Assigned now + forecast →</text>';
   for(let m=0;m<=end;m++){
@@ -89,7 +89,7 @@ function goalForecastChart(model, axisEnd=null) {
       svg+=`<rect x="${x+3}" y="${y+1}" width="${cell-10}" height="24" rx="4" fill="${value>0?color:'#f3f6f5'}"/><text x="${x+cell/2-2}" y="${y+17}" text-anchor="middle" style="fill:${value>0?'#fff':'#83958f'};font-size:11px">${value>0?money(value):'—'}</text>`;
     }
   });
-  return `<div class="gi-chart gi-monthly-chart">${svg}</svg></div><p class="gc-note">Scroll horizontally for later months. Each solid chunk shows the <b>assigned cash (current month) or forecast contribution (future months)</b>; totals above sum the goal chunks below. Saved amounts and mini progress bars show current assignments (including expected claims) against the target including any buffer, excluding future contributions. Current assignments are counted once in the current month; they are not new income or a history of past deposits. Dotted outlines mark target months. Insurance and annual property tax are split by payment year, limited to the earliest unpaid payment year and the following year. Each payment checkpoint is checked separately; later obligations are outside this forecast, not cancelled. Zero contributions are shown as —. Slider changes are temporary previews.</p>`;
+  return `<div class="gi-chart gi-monthly-chart">${svg}</svg></div><p class="gc-note">Scroll horizontally for later months. Each solid chunk shows the <b>assigned cash (current month) or forecast contribution (future months)</b>; totals above sum the goal chunks below. Saved amounts and mini progress bars include recorded goal payments and current assignments (including expected claims), against the target including any buffer. Monthly contributions exclude earlier recorded payments. Current assignments are counted once in the current month; they are not new income or a history of past deposits. Dotted outlines mark target months. Insurance and annual property tax are split by payment year, limited to the earliest unpaid payment year and the following year. Each payment checkpoint is checked separately; later obligations are outside this forecast, not cancelled. Zero contributions are shown as —. Slider changes are temporary previews.</p>`;
 }
 function goalScenarioOutcome(g,i,model) {
   const deadline=g.deadlineMo, done=g.completedAt;

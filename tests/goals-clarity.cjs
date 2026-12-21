@@ -55,7 +55,7 @@ assert.equal(decemberLedger.adjustmentRows.length,4);
 assert.equal(decemberLedger.adjustmentRows.filter(r=>r.included).reduce((s,r)=>s+r.amount,0),700);
 assert.equal(ctx.model.monthLedger[2].adjustment,-200);
 assert.equal(ctx.model.monthLedger[13].adjustment,100);
-for(const l of ctx.model.monthLedger)assert.ok(Math.abs(l.available-(l.base+l.adjustment-l.carryIn-l.budgetDeficit+l.carryOut))<1e-7,'All monthly sources reconcile');
+for(const l of ctx.model.monthLedger)assert.ok(Math.abs(l.available-(l.base+l.surplusIn+l.adjustment-l.carryIn-l.budgetDeficit+l.carryOut))<1e-7,'All monthly sources reconcile');
 const monthlyHTML=element('compactGoalTimeline').innerHTML;
 for(const label of ['How income is estimated','Salary spike','AWS bonus','Family trip','Targeted grant','Excluded: goal not found','Net cashflow adjustment','Income available after budget'])assert.ok(monthlyHTML.includes(label),label);
 run(`allTxForGoals=[{'Date':'2026-12-01','Transaction':'December pay','Main Category':'Income','Sub Category':'Salary','Account':'Savings','Amount':2300}];model=buildGoalProjectionModel(18,24);renderClarityMonthly(model);`);

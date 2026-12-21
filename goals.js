@@ -382,6 +382,7 @@ function getCreditCardAccountsInData(txData) {
 
 function computeHistoricalStats(txData) {
   const monthlyIncome = {}, monthlyExpenses = {};
+  const salaryAccounts=new Set(goalSavingsAccts.map(accountKey));
   const referenceMonths = getLastCompleteMonthKeys(12);
   const referenceMonthSet = new Set(referenceMonths);
   const [cutoffYear, cutoffMonth] = referenceMonths[0].split("-").map(Number);
@@ -400,7 +401,7 @@ function computeHistoricalStats(txData) {
     if (cat === "transfer") return;
     const amt = getAmount(row["Amount"]);
     if (cat === "income") {
-      if (!isSalaryIncomeRow(row)) return;
+      if (!isSalaryIncomeRow(row)||!salaryAccounts.has(accountKey(row["Account"]))||isBusinessTransaction(row,allAccounts)) return;
       monthlyIncome[key] = (monthlyIncome[key]||0) + amt;
       return;
     }
@@ -768,7 +769,7 @@ function getBudgetCategoryGoalAccountScope(type, category, targetYear, targetMon
 }
 
 function computeFutureSalaryHold() {
-   const hold=CashRules.futureSalaryHold(allTxForGoals,goalSavingsAccts,parseExcelDate,isSalaryIncomeRow,computeFutureMonthBudgetReserve);
+   const hold=CashRules.futureSalaryHold(allTxForGoals,goalSavingsAccts,parseExcelDate,row=>isSalaryIncomeRow(row)&&!isBusinessTransaction(row,allAccounts),computeFutureMonthBudgetReserve);
   hold.details=hold.details.map(item=>({...item,label:formatMonthKeyLabel(item.monthKey)}));
   return hold;
 }
@@ -782,7 +783,8 @@ function calculateFutureMonthBudgetReserve(monthDate) {
 }
 
 function getFutureMonthBudgetBreakdown(monthDate) {
-  return CashRules.futureBudget(monthDate,budgetSummary.billsRows||[],budgetSummary.monthlyRows||[],goalSavingsAccts,allAccounts);
+  const spending=cachedGoalCalculation("future-spending",()=>CashRules.futureSpending(allTxForGoals,parseExcelDate,getClaimAdjustedExpenseAmount));
+  return CashRules.futureBudget(monthDate,budgetSummary.billsRows||[],budgetSummary.monthlyRows||[],goalSavingsAccts,allAccounts,spending);
 }
 
 function setHoldFutureSalaryBudget(enabled) {
@@ -2069,7 +2071,7 @@ function getRecordedFutureSalaryRows(monthDate) {
   const targetKey=monthKeyFromDate(monthDate),eligibleAccountKeys=new Set(goalSavingsAccts.map(accountKey));
   return (allTxForGoals||[]).filter(row=>{
     const date=parseExcelDate(row["Date"]);
-    return date&&monthKeyFromDate(date)===targetKey&&eligibleAccountKeys.has(accountKey(row["Account"]))&&isSalaryIncomeRow(row)&&getAmount(row["Amount"])>0;
+    return date&&monthKeyFromDate(date)===targetKey&&eligibleAccountKeys.has(accountKey(row["Account"]))&&isSalaryIncomeRow(row)&&!isBusinessTransaction(row,allAccounts)&&getAmount(row["Amount"])>0;
   });
 }
 
@@ -2091,50 +2093,21 @@ function getPlannedSavingsForMonth(monthDate) {
 
 function getNextMonthPlannedSavings() {
   const today = new Date();
-  return getPlannedSavingsForMonth(new Date(today.getFullYear(), today.getMonth() + 1, 1));
+  const date=new Date(today.getFullYear(),today.getMonth()+1,1);
+  const recorded=getRecordedFutureSalaryForMonth(date);
+  if(recorded>0)return computeDeployableBalance().futureSalaryGoalBuckets?.find(x=>x.monthKey===monthKeyFromDate(date))?.goalBucket||0;
+  return getPlannedSavingsForMonth(date);
 }
 
 function getPlannedSavingsSchedule(monthCount = 12) {
-  const today = new Date();
-  const salary = Math.max(0, Number(historicalStats.avgMonthlyIncome) || 0);
-  let actualCashShortfallCarry = Math.max(0, Number(computeDeployableBalance().currentCashShortfall) || 0);
-  const dep = computeDeployableBalance();
-  const earlyGoalBucketByMonth = new Map(
-    (dep.futureSalaryGoalBuckets || []).map(item => [item.monthKey, Number(item.goalBucket || 0)])
-  );
-  const earlyShortfallByMonth = new Map(
-    (dep.futureSalaryGoalBuckets || []).map(item => [
-      item.monthKey,
-      Math.max(0, Number(item.surplus || 0) - Number(item.goalBucket || 0))
-    ])
-  );
-  return Array.from({ length: monthCount }, (_, i) => {
-    const date = new Date(today.getFullYear(), today.getMonth() + 1 + i, 1);
-    const monthKey = monthKeyFromDate(date);
-    const budget = computeFutureMonthBudgetReserve(date);
-    const recordedSalary = getRecordedFutureSalaryForMonth(date);
-    const earlyShortfall = Math.max(0, earlyShortfallByMonth.get(monthKey) || 0);
-    let adjustment = 0;
-    adjustment -= insuranceReserveForMonth(date);
-    (incomeBoosts || []).forEach(item => {
-      if (_isBoostActiveInMonth(item, i + 1, monthCount + 2, d => {
-        const p = String(d || "").split("-");
-        if (p.length < 2) return null;
-        return (Number(p[0]) - today.getFullYear()) * 12 + (Number(p[1]) - 1 - today.getMonth());
-      })) adjustment += _boostSignedAmount(item);
-    });
-    // This schedule is a month-by-month VISUAL cash plan. If salary is already
-    // recorded in today's balances, still show the usable salary surplus in the
-    // month it belongs to; accounting protection prevents it being spent today.
-    const salaryForDisplay = recordedSalary > 0 ? recordedSalary : salary;
-    let basePlanned = recordedSalary > 0 ? Math.max(0, earlyGoalBucketByMonth.get(monthKey) || 0) : Math.max(0, salaryForDisplay - budget);
-    let shortfallAbsorbed = 0;
-    if (recordedSalary <= 0 && actualCashShortfallCarry > 0) {
-      shortfallAbsorbed = Math.min(basePlanned, actualCashShortfallCarry);
-      basePlanned -= shortfallAbsorbed;
-      actualCashShortfallCarry -= shortfallAbsorbed;
-    }
-    return { date, salary, budget, recordedSalary, salaryForDisplay, adjustment, shortfallAbsorbed, earlyShortfall, releasedToday: basePlanned, planned: Math.max(0, basePlanned + adjustment) };
+  const model=withGoalCalculationCache(()=>buildGoalProjectionModel(monthCount+1,Math.max(60,monthCount+1)));
+  return model.monthLedger.slice(1,monthCount+1).map((ledger,i)=>{
+    const date=new Date(model.today.getFullYear(),model.today.getMonth()+i+1,1);
+    return {date,salary:historicalStats.avgMonthlyIncome,budget:ledger.budget,recordedSalary:ledger.recordedSalary,
+      salaryForDisplay:ledger.salary,adjustment:ledger.adjustment,
+      shortfallAbsorbed:Math.max(0,ledger.carryIn-ledger.carryOut),
+      earlyShortfall:ledger.recordedSalary?Math.max(0,ledger.salary-ledger.budget-ledger.base):0,
+      releasedToday:ledger.base,planned:ledger.available,surplusIn:ledger.surplusIn,carryIn:ledger.carryIn,carryOut:ledger.carryOut,budgetDeficit:ledger.budgetDeficit};
   });
 }
 
@@ -2142,17 +2115,15 @@ function renderPlannedSavingsSchedule(monthCount = 12) {
   return getPlannedSavingsSchedule(monthCount).map(item => {
     const label = item.date.toLocaleDateString("en-SG", { month:"short", year:"numeric" });
     const signedAdj = Number(item.adjustment || 0);
-    const afterBudget = Math.max(0, item.salaryForDisplay - item.budget);
-    const afterShortfall = Math.max(0, afterBudget - (item.shortfallAbsorbed || 0));
     return `<span class="cg-plan-month">
       <b>${label}</b>
       <strong>${formatCurrency(item.planned)} for goals</strong>
       <span class="cg-salary-math">
-        <em><small>Salary</small>${formatCurrency(item.salaryForDisplay)}</em>
-        <i>−</i>
-        <em><small>Budget</small>${formatCurrency(item.budget)}</em>
-        ${item.earlyShortfall ? `<i>−</i><em><small>Overspend</small>${formatCurrency(item.earlyShortfall)}</em>` : ""}
-        ${item.shortfallAbsorbed ? `<i>−</i><em><small>Current shortfall</small>${formatCurrency(item.shortfallAbsorbed)}</em>` : ""}
+        <em><small>Income after budget</small>${formatCurrency(item.releasedToday)}</em>
+        ${item.surplusIn ? `<i>+</i><em><small>Earlier unused funds</small>${formatCurrency(item.surplusIn)}</em>` : ""}
+        ${item.budgetDeficit ? `<i>−</i><em><small>Budget shortfall</small>${formatCurrency(item.budgetDeficit)}</em>` : ""}
+        ${item.carryIn ? `<i>−</i><em><small>Earlier shortfall</small>${formatCurrency(item.carryIn)}</em>` : ""}
+        ${item.carryOut ? `<i>+</i><em><small>Uncovered deficit</small>${formatCurrency(item.carryOut)}</em>` : ""}
         ${signedAdj ? `<i>${signedAdj > 0 ? "+" : "−"}</i><em><small>Adjustment</small>${formatCurrency(Math.abs(signedAdj))}</em>` : ""}
         <i>=</i>
         <em class="result"><small>Goal cash</small>${formatCurrency(item.planned)}</em>
@@ -2233,7 +2204,7 @@ function buildGoalProjectionModel(minMonths = 18, maxMonths = 48) {
     const rows=[...yearGroups].map(([year,parts])=>{
       const yearStates=parts.map(i=>model.goalState[i]),checks=milestones.filter(m=>m.paymentYear===year);
       const name=g.insuranceManaged?g.name:g.name.replace(/\s+\d{4}$/,'');
-      return {name:name+' '+year,paymentYear:year,initialSaved:checks.reduce((s,m)=>s+m.initialSaved,0),effectiveTarget:yearStates.reduce((s,x)=>s+x.effectiveTarget,0),deadlineMo:Math.max(...yearStates.map(x=>x.deadlineMo)),completedAt:yearStates.every(x=>x.completedAt!==null)?Math.max(...yearStates.map(x=>x.completedAt)):null,insuranceMilestones:checks,recurringKind:g.insuranceManaged?'insurance':'propertyTax',allocation:sumSeries(parts,'allocationData')};
+      return {name:name+' '+year,paymentYear:year,initialSaved:checks.reduce((s,m)=>s+m.initialSaved,0),manualAssigned:yearStates.reduce((s,x)=>s+x.manualAssigned,0),effectiveTarget:yearStates.reduce((s,x)=>s+x.effectiveTarget,0),deadlineMo:Math.max(...yearStates.map(x=>x.deadlineMo)),completedAt:yearStates.every(x=>x.completedAt!==null)?Math.max(...yearStates.map(x=>x.completedAt)):null,insuranceMilestones:checks,recurringKind:g.insuranceManaged?'insurance':'propertyTax',allocation:sumSeries(parts,'allocationData')};
     });
     summed.recurringYearRows[gi]=rows;
     if(g.insuranceManaged)summed.insuranceYearRows=rows;
@@ -2301,6 +2272,7 @@ function buildSingleDeadlineGoalProjectionModel(minMonths = 18, maxMonths = 48) 
       effectiveTarget,
       spentViaGoalTx,
       initialSaved,
+      manualAssigned:Math.max(0,Number(g.manualSaved)||0),
       saved: Math.min(initialSaved, effectiveTarget),
       monthlyAlloc: savedMonthlyAlloc || suggestedNoDeadlineAlloc,
       monthlyAllocIsSuggested: savedMonthlyAlloc <= 0 && suggestedNoDeadlineAlloc > 0,
@@ -2382,6 +2354,7 @@ function buildSingleDeadlineGoalProjectionModel(minMonths = 18, maxMonths = 48) 
   );
 
   let deficitCarry = Math.max(0, Number(depForTimeline.currentCashShortfall) || 0) + Math.max(0, (CashRules.cents(manualAssignedNow)-CashRules.cents(goalAssignableFunds(depForTimeline)))/100);
+  let surplusCarry=0;
 
   function allocateToGoal(gs, gi, m, amount, source="base", targetCap=gs.effectiveTarget) {
     if(gs.recurringParent && m>gs.recurringCutoffMo)return 0;
@@ -2464,10 +2437,11 @@ function buildSingleDeadlineGoalProjectionModel(minMonths = 18, maxMonths = 48) 
     const recordedSalary=m===0?0:getRecordedFutureSalaryForMonth(forecastMonthDate);
     const salaryExpected = m === 0 ? 0 : (recordedSalary || Math.max(0, historicalStats.avgMonthlyIncome || 0));
     const budgetExpected = m === 0 ? 0 : computeFutureMonthBudgetReserve(forecastMonthDate);
-    const budgetDeficit = m > 0 && !recordedSalary ? Math.max(0, budgetExpected - salaryExpected) : 0;
+    const budgetDeficit = m > 0 ? Math.max(0, budgetExpected - salaryExpected) : 0;
     const carryIn = deficitCarry;
+    const surplusIn=surplusCarry;
     const reduction = Math.max(0, -poolBoost[m]);
-    const netBase = plannedBaseForMonth - reduction - carryIn - budgetDeficit;
+    const netBase = plannedBaseForMonth + surplusIn - reduction - carryIn - budgetDeficit;
     let basePool = Math.max(0, netBase);
     deficitCarry = Math.max(0, -netBase);
     let cashflowPool = isForecastMonth ? Math.max(0, poolBoost[m]) : 0;
@@ -2475,7 +2449,7 @@ function buildSingleDeadlineGoalProjectionModel(minMonths = 18, maxMonths = 48) 
     // All incoming forecast cash first covers a real cash deficit.
     let deficitPaidByBoost = Math.min(cashflowPool, deficitCarry);
     cashflowPool -= deficitPaidByBoost; deficitCarry -= deficitPaidByBoost;
-    const ledger = { salary:salaryExpected, recordedSalary, budget:budgetExpected, base:plannedBaseForMonth, adjustmentRows:adjustmentRows[m], adjustment:poolBoost[m]+directed, carryIn, budgetDeficit, carryOut:0, available:0, allocated:0, unallocated:0 };
+    const ledger = { salary:salaryExpected, recordedSalary, budget:budgetExpected, base:plannedBaseForMonth, adjustmentRows:adjustmentRows[m], adjustment:poolBoost[m]+directed, carryIn, surplusIn, budgetDeficit, carryOut:0, available:0, allocated:0, unallocated:0 };
     const monthPoolAvailable = basePool + cashflowPool;
     const monthPoolUsed = Array(goalState.length).fill(0);
     cashflowReductionData[m] = isForecastMonth ? -Math.max(0, -poolBoost[m]) : 0;
@@ -2601,6 +2575,7 @@ function buildSingleDeadlineGoalProjectionModel(minMonths = 18, maxMonths = 48) 
     ledger.allocated = allocationData.reduce((sum,row) => sum + row[m],0);
     ledger.unallocated = Math.max(0,basePool+cashflowPool);
     ledger.available = ledger.allocated + ledger.unallocated;
+    surplusCarry=ledger.unallocated;
     monthLedger.push(ledger);
     unallocatedBaseData[m] = Math.max(0, basePool);
     unallocatedCashflowData[m] = Math.max(0, cashflowPool);
@@ -2916,7 +2891,7 @@ function renderGoalGanttTimeline(container) {
     acc[cls] = (acc[cls] || 0) + 1;
     return acc;
   }, {});
-  const totalForecastUnassigned = model.unallocatedData.reduce((sum, v) => sum + v, 0);
+  const totalForecastUnassigned = model.unallocatedData.at(-1)||0;
   const monthHeader = offsets.map(mo => `<span class="gantt-month">${model.monthLabel(mo)}</span>`).join("");
   const forecastStartsLabel = model.monthLabel(model.forecastStartMonth || 1, true);
   const poolText = `${formatCurrency(forecastBaseMonthly)}/mo${poolBoost.some(v => v > 0) ? " + increases" : ""}${poolBoost.some(v => v < 0) ? " - reductions" : ""}`;
