@@ -160,6 +160,7 @@ async function saveOpeningBalances(options = {}) {
 
   try {
     log("Reading current transaction sheet...");
+    await withExcelWriteTransaction(async()=>{
     const token = await getToken();
     const encodedPath = getEncodedExcelPath();
 
@@ -192,11 +193,16 @@ async function saveOpeningBalances(options = {}) {
       if (matches.length > 1) throw new Error("Multiple opening balances exist for " + row[5] + ". Review those rows before editing.");
       return { row, position: matches[0] || null };
     });
-    let appendRow = allValues.length + 1;
+    // The used-range response is the observed pre-edit state, not a
+    // reservation. The shared writer verifies existing rows and appends fresh.
     for (const write of writes) {
-      const position = write.position || appendRow++;
-      await writeExcelRange(CONFIG.sheetName, `A${position}:F${position}`, [write.row]);
+      if(write.position){
+        const update={sheetName:CONFIG.sheetName,rangeAddress:`A${write.position}:F${write.position}`,values:[write.row]};
+        await verifyExcelRangeUnchanged(update);
+        await writeVerifiedExcelRange(update.sheetName,update.rangeAddress,update.values);
+      }else await appendExcelRowsNow([write.row]);
     }
+    });
 
     log("Opening balances saved.");
     if (!options.silentSuccess) {

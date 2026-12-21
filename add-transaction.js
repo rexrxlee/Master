@@ -7,7 +7,7 @@ let isClaimable = false;
 let recentRows = [];               // raw rows from sheet
 let filteredRecentRows = [];       // after applying search/category filter
 let recurringSuggestions = [];      // strict recurring matches from transaction history
-let nextTransactionRow = 2;
+let transactionRefreshInFlight = false;
 let claimHeadersReady = false;
 let expenseGoals = [];
 let pendingGoalExpense = null;
@@ -101,36 +101,7 @@ async function loadAddTransactionPage(forceRefresh = false) {
         .filter(a => a.name !== "");
     }
 
-    // Load recent transactions
-    const txSheet = workbook.Sheets[CONFIG.sheetName];
-    if (txSheet) {
-      const allTxRows = XLSX.utils.sheet_to_json(txSheet, { header: 1, blankrows: true });
-      businessHeaderReady = String(allTxRows[0]?.[10] ?? "").trim() === "Expense For";
-      businessColumnConflict = !!String(allTxRows[0]?.[10] ?? "").trim() && !businessHeaderReady;
-      openingBalanceRows = allTxRows.slice(1)
-        .map((row, index) => rowToRecentTransaction(row, index + 2))
-        .filter(row => row.transaction.trim() === "Opening Balance");
-      nextTransactionRow = allTxRows.length + 1;
-      claimHeadersReady = String(allTxRows[0]?.[8] ?? "").trim() === "Claim Amount"
-        && String(allTxRows[0]?.[9] ?? "").trim() === "Claim Account";
-      // headers: A=Date B=Transaction C=Amount D=MainCategory E=SubCategory F=Account G=Claimable H=ClaimStatus I=ClaimAmount J=ClaimAccount
-      recentRows = allTxRows.slice(1)
-        .map((row, i) => ({
-          _rowIndex: i + 2, // 1-based Excel row (header is row 1)
-          date:        row[0] ?? "",
-          transaction: String(row[1] ?? ""),
-          amount:      row[2] ?? "",
-          mainCat:     String(row[3] ?? ""),
-          subCat:      String(row[4] ?? ""),
-          account:     String(row[5] ?? ""),
-          claimable:   String(row[6] ?? "").trim(),   // "Yes" or ""
-          claimStatus: String(row[7] ?? "").trim(),   // "Pending" | "Claimed" | ""
-          claimAmount: row[8] ?? "",
-          claimAccount:String(row[9] ?? "").trim(),
-          expenseFor: String(row[10] ?? "").trim(),
-        }))
-        .filter(r => r.date !== "" && r.transaction !== "Opening Balance");
-    }
+    loadTransactionRows(workbook);
 
     previousAccountBalances = null;
     lastAccountChanges = new Map();
@@ -153,6 +124,38 @@ async function loadAddTransactionPage(forceRefresh = false) {
   }
 }
 
+function loadTransactionRows(workbook){
+  const txSheet=workbook.Sheets[CONFIG.sheetName];
+  if(!txSheet)throw Error('Transaction sheet not found.');
+  const rows=XLSX.utils.sheet_to_json(txSheet,{header:1,blankrows:true});
+  businessHeaderReady=String(rows[0]?.[10]??'').trim()==='Expense For';
+  businessColumnConflict=!!String(rows[0]?.[10]??'').trim()&&!businessHeaderReady;
+  claimHeadersReady=String(rows[0]?.[8]??'').trim()==='Claim Amount'&&String(rows[0]?.[9]??'').trim()==='Claim Account';
+  const entries=rows.slice(1).map((row,i)=>rowToRecentTransaction(row,i+2));
+  openingBalanceRows=entries.filter(row=>row.transaction.trim()==='Opening Balance');
+  recentRows=entries.filter(row=>row.date!==''&&row.transaction!=='Opening Balance');
+}
+async function refreshTransactionHistory(){
+  if(transactionRefreshInFlight||openEditPanel!==null)return;
+  transactionRefreshInFlight=true;
+  try{
+    loadTransactionRows(XLSX.read(await downloadExcelFile(true),{type:'array'}));
+    renderRecentTransactions();populateTxFilterCategories();renderRecurringSuggestions();renderClaimsTracker();
+  }catch(error){log('Could not refresh transactions: '+error.message);}
+  finally{transactionRefreshInFlight=false;}
+}
+// Refresh a tab that was left open on another device without clearing drafts.
+let transactionLastVisibleRefresh=0;
+function refreshTransactionsOnReturn(){
+  if(document.visibilityState==='hidden'||isExcelBusy()||openEditPanel!==null||Date.now()-transactionLastVisibleRefresh<5000)return;
+  transactionLastVisibleRefresh=Date.now();
+  refreshTransactionHistory();
+}
+if(typeof window!=='undefined'&&typeof document!=='undefined'){
+  window.addEventListener('focus',refreshTransactionsOnReturn);
+  document.addEventListener('visibilitychange',refreshTransactionsOnReturn);
+}
+
 function rowToRecentTransaction(row, excelRowNumber) {
   return {
     _rowIndex: excelRowNumber,
@@ -166,7 +169,8 @@ function rowToRecentTransaction(row, excelRowNumber) {
     claimStatus: String(row[7] ?? "").trim(),
     claimAmount: row[8] ?? "",
     expenseFor: String(row[10] ?? "").trim(),
-    claimAccount: String(row[9] ?? "").trim()
+    claimAccount: String(row[9] ?? "").trim(),
+    claimLink: String(row[11] ?? "").trim()
   };
 }
 
@@ -175,7 +179,7 @@ function addSavedRowsToPage(rows, firstExcelRow) {
     const item = rowToRecentTransaction(row, firstExcelRow + index);
     if (item.date !== "" && item.transaction !== "Opening Balance") recentRows.push(item);
   });
-  nextTransactionRow = firstExcelRow + rows.length;
+
   renderRecentTransactions();
   populateTxFilterCategories();
   renderRecurringSuggestions();
@@ -1203,9 +1207,8 @@ async function saveGoalExpense() {
     if (!goal) throw new Error("This goal no longer exists. Reload and select another goal.");
     const value = Math.round(amount * 100) / 100;
     if (value <= 0) throw new Error("Enter at least $0.01.");
-    const nextRow = nextTransactionRow;
     const row = [date, description, value, "Saving Goals", "Goal: " + name, account, "", "", "", ""];
-    await writeExcelRange(CONFIG.sheetName, `A${nextRow}:J${nextRow}`, [row]);
+    const nextRow = await appendExcelRows([row]);
     pendingGoalExpense = { name, before: goal.allocated, after: Math.round(Math.max(0, goal.allocated - value) * 100) / 100 };
     try { sessionStorage.setItem(goalExpensePendingKey(), JSON.stringify(pendingGoalExpense)); } catch (_) {}
     addSavedRowsToPage([row], nextRow);
@@ -1259,11 +1262,10 @@ async function saveTransaction() {
 
   try {
     log("Saving transaction...");
-    const nextRow = nextTransactionRow;
 
     await ensureClaimHeaders();
     await ensureBusinessHeader();
-    await writeExcelRange(CONFIG.sheetName, `A${nextRow}:K${nextRow}`, [row]);
+    const nextRow = await appendExcelRows([row]);
     addSavedRowsToPage([row], nextRow);
 
     resetClaimableUi();
@@ -1302,9 +1304,8 @@ async function saveIncome() {
 
   try {
     log("Saving income...");
-    const nextRow = nextTransactionRow;
 
-    await writeExcelRange(CONFIG.sheetName, `A${nextRow}:H${nextRow}`, [row]);
+    const nextRow = await appendExcelRows([row]);
     addSavedRowsToPage([row], nextRow);
 
     document.getElementById("inTransaction").value = "";
@@ -1340,9 +1341,8 @@ async function saveTransfer() {
 
   try {
     log("Saving transfer...");
-    const nextRow = nextTransactionRow;
 
-    await writeExcelRange(CONFIG.sheetName, `A${nextRow}:H${nextRow + 1}`, rows);
+    const nextRow = await appendExcelRows(rows);
     addSavedRowsToPage(rows, nextRow);
 
     document.getElementById("trAmount").value = "";
@@ -1379,10 +1379,9 @@ async function saveCcPayment() {
 
   try {
     log("Saving CC payment...");
-    const nextRow = nextTransactionRow;
 
     await ensureBusinessHeader();
-    await writeExcelRange(CONFIG.sheetName, `A${nextRow}:K${nextRow + rows.length - 1}`, rows);
+    const nextRow = await appendExcelRows(rows);
     addSavedRowsToPage(rows, nextRow);
 
     document.getElementById("ccPayAmount").value = "";
@@ -1575,7 +1574,8 @@ function findPossibleRecentDuplicates(rows) {
   const scan=rows.slice(0,30),matches=new Map();
   for(let i=0;i<scan.length;i++)for(let j=i+1;j<scan.length;j++){
     const a=scan[i],b=scan[j],date=rawDateToInputValue(a.date);
-    if(!date||date!==rawDateToInputValue(b.date))continue;
+    const claimReceiptPair=norm(a.mainCat)==='income'&&norm(b.mainCat)==='income'&&norm(a.transaction).startsWith('claim received ')&&norm(a.transaction)===norm(b.transaction);
+    if(!date||(!claimReceiptPair&&date!==rawDateToInputValue(b.date)))continue;
     const amount=v=>Number(String(v??'').replace(/[$,]/g,''));
     const av=amount(a.amount),bv=amount(b.amount);
     if(!Number.isFinite(av)||!Number.isFinite(bv)||Math.round(av*100)===0||Math.round(av*100)!==Math.round(bv*100))continue;
@@ -1586,7 +1586,7 @@ function findPossibleRecentDuplicates(rows) {
     const exact=norm(a.transaction)===norm(b.transaction);
     for(const [row,other] of [[a,b],[b,a]]){
       if(!matches.has(row._rowIndex))matches.set(row._rowIndex,[]);
-      matches.get(row._rowIndex).push({row:other._rowIndex,reason:exact?'Same date, amount, account and description':'Same date, amount and account; very similar description'});
+      matches.get(row._rowIndex).push({row:other._rowIndex,reason:claimReceiptPair?'Same claim receipt description, amount and account (dates may differ)':exact?'Same date, amount, account and description':'Same date, amount and account; very similar description'});
     }
   }
   return matches;
@@ -1742,11 +1742,16 @@ async function saveRow(excelRowNumber) {
     log("Saving row " + excelRowNumber + "...");
     await ensureClaimHeaders();
     await ensureBusinessHeader();
-    await writeExcelRange(
-      CONFIG.sheetName,
-      `A${excelRowNumber}:K${excelRowNumber}`,
-      [[dateInput, desc, amt, mainCat, subCat, account, claimable, claimSt, claimAmount, claimAccount, owner]]
-    );
+    const expected=recentRows.find(item=>item._rowIndex===excelRowNumber);
+    await withExcelWriteTransaction(async()=>{
+      const live=await liveTransactionRow(excelRowNumber);
+      requireSameTransaction(expected,live);
+      if(!sameClaimDetails(expected,live))throw Error('Claim details changed on another device. Reload before saving.');
+      if(live.claimLink)throw Error('Linked claim transactions cannot be edited here; review the claim receipt before changing it.');
+      if(live.claimStatus==='Claimed'&&(claimSt!=='Claimed'||claimable!=='Yes'||claimAccount!==live.claimAccount||Math.round(parseMoney(claimAmount)*100)!==Math.round(getClaimAmount(live)*100)))throw Error('A received claim cannot be reset or changed from this editor.');
+      if(live.claimStatus!=='Claimed'&&claimSt==='Claimed')throw Error('Use Mark Claimed in the Claims Tracker to record the reimbursement safely.');
+      await writeVerifiedExcelRange(CONFIG.sheetName,`A${excelRowNumber}:K${excelRowNumber}`,[[dateInput,desc,amt,mainCat,subCat,account,claimable,claimSt,claimAmount,claimAccount,owner]]);
+    });
     const savedRow = recentRows.find(item => item._rowIndex === excelRowNumber);
     if (savedRow) {
       Object.assign(savedRow, rowToRecentTransaction(
@@ -1851,66 +1856,123 @@ function accountOptionsHtml(selectedAccount = "") {
 // ── Assign/save the claim account without marking as Claimed yet ─────────────
 // Fixes: previously the dropdown selection only persisted if "Mark Claimed"
 // was clicked immediately after; any reload before that lost the selection.
-async function assignClaimAccount(excelRowNumber, accountName) {
-  try {
-    log("Saving claim account for row " + excelRowNumber + "...");
+const CLAIM_LINK_HEADER='Fintrack Claim Link';
+function claimRowAddress(n){return `A${n}:L${n}`;}
+async function liveTransactionRow(n){
+  const range=await readExcelRangeNow(CONFIG.sheetName,claimRowAddress(n));
+  return rowToRecentTransaction(range.values?.[0]||[],n);
+}
+function sameTransaction(a,b){
+  if(!a||!b||!a.transaction||!b.transaction)return false;
+  return rawDateToInputValue(a.date)===rawDateToInputValue(b.date)&&
+    ['transaction','mainCat','subCat','account','expenseFor'].every(k=>String(a[k]??'').trim()===String(b[k]??'').trim())&&
+    Math.round(parseMoney(a.amount)*100)===Math.round(parseMoney(b.amount)*100)&&
+    Math.sign(Number(String(a.amount).replace(/[$,]/g,'')))===Math.sign(Number(String(b.amount).replace(/[$,]/g,'')));
+}
+function requireSameTransaction(expected,actual){
+  if(!sameTransaction(expected,actual))throw Error('This transaction changed on another device. Reload and review it first.');
+}
+function sameClaimDetails(a,b){
+  return a.claimable===b.claimable&&a.claimStatus===b.claimStatus&&
+    Math.round(getClaimAmount(a)*100)===Math.round(getClaimAmount(b)*100)&&
+    a.claimAccount===b.claimAccount&&a.claimLink===b.claimLink;
+}
+function updateLocalTransaction(row){
+  const old=recentRows.find(r=>r._rowIndex===row._rowIndex);
+  if(old)Object.assign(old,row);else if(row.date!=='')recentRows.push(row);
+}
+function repaintTransactionHistory(){
+  renderRecentTransactions();populateTxFilterCategories();renderRecurringSuggestions();renderClaimsTracker();
+}
+async function ensureClaimLinkHeaderNow(){
+  const header=(await readExcelRangeNow(CONFIG.sheetName,'L1:L1')).values?.[0]?.[0]??'';
+  if(header===CLAIM_LINK_HEADER)return;
+  if(header!=='')throw Error('Column L is already in use. Cannot safely link a claim receipt.');
+  await writeVerifiedExcelRange(CONFIG.sheetName,'L1:L1',[[CLAIM_LINK_HEADER]]);
+}
+async function assignClaimAccount(excelRowNumber,accountName){
+  const expected=recentRows.find(item=>item._rowIndex===excelRowNumber);
+  try{
     await ensureClaimHeaders();
-    await writeExcelRange(CONFIG.sheetName, `J${excelRowNumber}:J${excelRowNumber}`, [[accountName || ""]]);
-    const row = recentRows.find(item => item._rowIndex === excelRowNumber);
-    if (row) row.claimAccount = accountName || "";
-    log("Claim account saved.");
-  } catch (err) {
-    log("ERROR: " + err.message);
-    alert("Failed to save claim account: " + err.message);
-  }
+    const result=await withExcelWriteTransaction(async()=>{
+      const live=await liveTransactionRow(excelRowNumber);
+      requireSameTransaction(expected,live);
+      if(live.claimStatus.toLowerCase()==='claimed'||live.claimLink)return {live,changed:false};
+      if(!sameClaimDetails(expected,live))throw Error('Claim details changed on another device. Reload before editing.');
+      await writeVerifiedExcelRange(CONFIG.sheetName,`J${excelRowNumber}:J${excelRowNumber}`,[[accountName||'']]);
+      return {live:{...live,claimAccount:accountName||''},changed:true};
+    });
+    updateLocalTransaction(result.live);repaintTransactionHistory();
+    if(!result.changed)alert('This claim has already been recorded or is being recovered. No account was changed.');
+  }catch(err){log('ERROR: '+err.message);alert('Failed to save claim account: '+err.message);}
 }
 
-// ── Mark a row as Claimed (writes status, claim account, and records income) ─
-async function markClaimed(excelRowNumber) {
-  const row = recentRows.find(item => item._rowIndex === excelRowNumber);
-  const claimAccount = document.getElementById("claim-account-" + excelRowNumber)?.value || row?.claimAccount || "";
-  if (!claimAccount) {
-    alert("Please select the account where the claim was paid.");
-    return;
-  }
-
-  const claimAmount = row ? getClaimAmount(row) : 0;
-  if (!(claimAmount > 0)) {
-    alert("Could not determine the claim amount for this row.");
-    return;
-  }
-
-  try {
-    log("Marking row " + excelRowNumber + " as Claimed...");
-    await ensureClaimHeaders();
-    await writeExcelRange(CONFIG.sheetName, `H${excelRowNumber}:J${excelRowNumber}`, [[
-      "Claimed", row?.claimAmount || claimAmount, claimAccount
-    ]]);
-
-    // Record the reimbursement itself as income in the claim account.
-    // No sub category — this is a claim receipt, not a categorized income source.
-    log("Recording claim reimbursement as income...");
-    const today = new Date();
-    const dateStr = today.getFullYear() + "-" + String(today.getMonth() + 1).padStart(2, "0") + "-" + String(today.getDate()).padStart(2, "0");
-    const description = "Claim received: " + (row?.transaction || "");
-    const nextRow = nextTransactionRow;
-    // Columns: A=Date, B=Transaction, C=Amount, D=MainCategory, E=SubCategory, F=Account, G=Claimable, H=ClaimStatus
-    const incomeRow = [
-      dateStr, description, claimAmount, "Income", "", claimAccount, "", ""
-    ];
-    await writeExcelRange(CONFIG.sheetName, `A${nextRow}:H${nextRow}`, [incomeRow]);
-
-    if (row) {
-      row.claimStatus = "Claimed";
-      row.claimAccount = claimAccount;
+// Receipt-first with a durable reservation on the source row. If a save
+// stops after the receipt is written, the next attempt verifies/reuses that
+// exact row and finishes the status instead of appending another income.
+async function recordClaimOnce(excelRowNumber,expected,claimAccount,dateStr){
+  return withExcelWriteTransaction(async()=>{
+    const live=await liveTransactionRow(excelRowNumber);
+    requireSameTransaction(expected,live);
+    if(live.claimStatus.toLowerCase()==='claimed')return {live,alreadyClaimed:true};
+    if(live.claimable!=='Yes'||!(getClaimAmount(live)>0))throw Error('This transaction is no longer claimable. Reload.');
+    if(expected.claimStatus.toLowerCase()==='claimed')throw Error('Claim status changed. Reload and review before recording.');
+    if(Math.round(getClaimAmount(expected)*100)!==Math.round(getClaimAmount(live)*100))throw Error('Claim amount changed. Reload and review before recording.');
+    if(live.claimAccount&&live.claimAccount!==claimAccount)throw Error('Claim account changed on another device. Reload and review before recording.');
+    const amount=getClaimAmount(live),description='Claim received: '+live.transaction;
+    await ensureClaimLinkHeaderNow();
+    let receiptRow=null,receipt=null;
+    const link=live.claimLink.match(/^receipt:(\d+)$/);
+    if(!link&&recentRows.some(r=>r.mainCat==='Income'&&r.transaction.trim()===description.trim()&&r.account===claimAccount&&Math.round(parseMoney(r.amount)*100)===Math.round(amount*100)&&!r.claimLink&&rawDateToInputValue(r.date)>=rawDateToInputValue(live.date)))throw Error('A matching earlier claim receipt is already in the transaction list. Review it before recording another.');
+    if(live.claimLink&&!link)throw Error('Unexpected claim link. Review the transaction before recording.');
+    if(link){
+      receiptRow=Number(link[1]);
+      if(receiptRow<2||receiptRow>1048576||receiptRow===excelRowNumber)throw Error('Invalid claim receipt link.');
+      const existing=await liveTransactionRow(receiptRow);
+      if(existing.claimLink===`source:${excelRowNumber}`){
+        if(existing.transaction!==description||existing.mainCat!=='Income'||existing.account!==claimAccount||Math.round(parseMoney(existing.amount)*100)!==Math.round(amount*100))throw Error('The linked claim receipt was modified. Review it before retrying.');
+        receipt=existing;
+      }else if(existing.transaction||existing.date||existing.claimLink){
+        // An interrupted reservation may have been filled by another normal
+        // transaction. Never overwrite it; reserve a different empty row.
+        if(existing.transaction===description&&existing.mainCat==='Income')throw Error('A possible unlinked claim receipt already exists. Review it before retrying.');
+        receiptRow=null;
+      }
     }
-    addSavedRowsToPage([incomeRow], nextRow);
-
-    log("Marked as Claimed and recorded income.");
-  } catch (err) {
-    log("ERROR: " + err.message);
-    alert("Failed: " + err.message);
-  }
+    if(!receipt){
+      if(!receiptRow){
+        receiptRow=await nextLiveTransactionRow();
+        if(!live.claimAccount)await writeVerifiedExcelRange(CONFIG.sheetName,`J${excelRowNumber}:J${excelRowNumber}`,[[claimAccount]]);
+        await writeVerifiedExcelRange(CONFIG.sheetName,`L${excelRowNumber}:L${excelRowNumber}`,[[`receipt:${receiptRow}`]]);
+      }
+      const target=await readExcelRangeNow(CONFIG.sheetName,claimRowAddress(receiptRow));
+      if(target.values?.some(row=>row.some(v=>v!==''&&v!=null)))throw Error('Reserved claim receipt row is not empty. Reload before retrying.');
+      const values=[dateStr,description,amount,'Income','',claimAccount,'','','','','',`source:${excelRowNumber}`];
+      await writeVerifiedExcelRange(CONFIG.sheetName,claimRowAddress(receiptRow),[values]);
+      receipt=rowToRecentTransaction(values,receiptRow);
+    }
+    await writeVerifiedExcelRange(CONFIG.sheetName,`H${excelRowNumber}:J${excelRowNumber}`,[['Claimed',live.claimAmount||amount,claimAccount]]);
+    return {live:{...live,claimStatus:'Claimed',claimAmount:live.claimAmount||amount,claimAccount,claimLink:`receipt:${receiptRow}`},receipt,alreadyClaimed:false};
+  });
+}
+async function markClaimed(excelRowNumber){
+  const row=recentRows.find(item=>item._rowIndex===excelRowNumber);
+  const account=document.getElementById('claim-account-'+excelRowNumber)?.value||row?.claimAccount||'';
+  if(!row||!account){alert('Please select the account where the claim was paid.');return;}
+  try{
+    await ensureClaimHeaders();
+    const today=new Date(),dateStr=today.getFullYear()+'-'+String(today.getMonth()+1).padStart(2,'0')+'-'+String(today.getDate()).padStart(2,'0');
+    const result=await recordClaimOnce(excelRowNumber,row,account,dateStr);
+    updateLocalTransaction(result.live);
+    if(result.receipt)updateLocalTransaction(result.receipt);
+    repaintTransactionHistory();
+    if(result.alreadyClaimed){
+      alert('This claim was already recorded on another device. No duplicate income was added.');
+      // Confirmed source row wins even if the download temporarily lags.
+      await refreshTransactionHistory();
+      updateLocalTransaction(result.live);repaintTransactionHistory();
+    }else log('Claim verified and income recorded once.');
+  }catch(err){log('ERROR: '+err.message);alert('Claim not confirmed: '+err.message+' Reload before retrying.');}
 }
 
 // ── Delete row ────────────────────────────────────────────────────────────────
@@ -1919,7 +1981,14 @@ async function deleteRow(excelRowNumber) {
   try {
     log("Deleting row " + excelRowNumber + "...");
     // Overwrite with blank row
-    await writeExcelRange(CONFIG.sheetName, `A${excelRowNumber}:K${excelRowNumber}`, [["","","","","","","","","","",""]]);
+    const expected=recentRows.find(item=>item._rowIndex===excelRowNumber);
+    await withExcelWriteTransaction(async()=>{
+      const live=await liveTransactionRow(excelRowNumber);
+      requireSameTransaction(expected,live);
+      if(!sameClaimDetails(expected,live))throw Error('Claim details changed on another device. Reload before deleting.');
+      if(live.claimLink)throw Error('This transaction is linked to a claim receipt. Review the linked claim before deleting.');
+      await writeVerifiedExcelRange(CONFIG.sheetName,`A${excelRowNumber}:K${excelRowNumber}`,[["","","","","","","","","","",""]]);
+    });
     recentRows = recentRows.filter(row => row._rowIndex !== excelRowNumber);
     renderRecentTransactions();
     populateTxFilterCategories();

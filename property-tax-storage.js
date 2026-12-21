@@ -110,17 +110,18 @@
     const row = live.values?.[pending.index];
     if (!equal(row,pending.previous) && !equal(row,pending.values)) throw new Error('The goal changed during an interrupted tax save. No goal was overwritten. Resolve the conflicting goal before retrying.');
     if (pending.transaction) {
-      const book = XLSX.read(await downloadExcelFile(true),{type:'array'});
-      const sheet = book.Sheets[CONFIG.sheetName];
-      if (!sheet) throw Error('Transaction sheet missing.');
-      const entries = XLSX.utils.sheet_to_json(sheet,{header:1});
-      if (!entries.some(entry => entry[1] === pending.transaction[1])) {
-        const target = XLSX.utils.decode_range(sheet['!ref'] || 'A1').e.r + 2;
-        const address = 'A' + target + ':J' + target;
-        const fresh = await readExcelRange(CONFIG.sheetName,address);
-        if (fresh.values?.[0]?.some(v => v !== '' && v != null)) throw Error('Transaction list changed. Reload to finish recording payment.');
-        await writeExcelRange(CONFIG.sheetName,address,[pending.transaction]);
-      }
+      await withExcelWriteTransaction(async()=>{
+        // The payment UUID is persisted in pendingGoal. Search live Excel
+        // while holding the same shared lock as other transaction appends.
+        const last=await nextLiveTransactionRow()-1;
+        let found=false;
+        for(let end=last;end>=2&&!found;end-=5000){
+          const start=Math.max(2,end-4999);
+          const chunk=await readExcelRangeNow(CONFIG.sheetName,`B${start}:B${end}`);
+          found=(chunk.values||[]).some(row=>row[0]===pending.transaction[1]);
+        }
+        if(!found)await appendExcelRowsNow([pending.transaction]);
+      });
     }
     delete state.pendingGoal;
     await writeExcelRanges([
