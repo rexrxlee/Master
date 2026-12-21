@@ -203,6 +203,8 @@ function addBudgetItem() {
 
   const list = type === "Bills" ? billsBudget : monthlyBudget;
   const maxRows = type === "Bills" ? 20 : 12;
+  if (list.some(item=>budgetCategoryKey(item.category)===budgetCategoryKey(category))) { alert("This subcategory already exists in this section."); return; }
+  if (allocated<0) { alert("Budget amounts must be non-negative."); return; }
   if (list.length >= maxRows) { alert(`Maximum ${maxRows} rows allowed for this section.`); return; }
 
   list.push({ type, category, allocated, fundingAccount: "", endDate: "" });
@@ -227,6 +229,7 @@ function updateBudgetCategory(type, index, value) {
   const list = type === "Bills" ? billsBudget : monthlyBudget;
   const oldKey = budgetCategoryKey(list[index].category);
   const category = clean(value);
+  if(!category||list.some((item,i)=>i!==index&&budgetCategoryKey(item.category)===budgetCategoryKey(category))){alert("Use a unique, non-empty subcategory.");renderBudget();return;}
   list[index].category = category;
   if (type === "Monthly Expenses") {
     const newKey = budgetCategoryKey(category);
@@ -243,7 +246,9 @@ function updateBudgetCategory(type, index, value) {
 }
 
 function updateBudgetAllocated(type, index, value) {
-  (type === "Bills" ? billsBudget : monthlyBudget)[index].allocated = Number(value) || 0;
+  const allocated=Number(value);
+  if(!Number.isFinite(allocated)||allocated<0){alert("Budget amounts must be non-negative.");renderBudget();return;}
+  (type === "Bills" ? billsBudget : monthlyBudget)[index].allocated = allocated;
   renderBudget();
   markBudgetSetupDirty();
 }
@@ -341,8 +346,9 @@ function getExtraAllowanceFundingPosition() {
   const creditCardOwed = computeBudgetCreditCardOwed();
   const currentBillsProtected = computeCurrentBillsProtected(selectedAccountNames);
   const externallyFundedBills = Math.max(0, computeBudgetSectionRows(billsBudget,"Bills").reduce((sum,row)=>sum+Math.max(0,CashRules.cents(row.balance)),0)/100-currentBillsProtected);
-  const hold = CashRules.futureSalaryHold(budgetTransactions,selectedAccountNames,parseBudgetDate,isBudgetSalaryIncomeRow,
-    date=>CashRules.futureBudget(date,billsBudget,monthlyBudget,selectedAccountNames,budgetAccountTypes).total);
+  const futureSpending=CashRules.futureSpending(budgetTransactions,parseBudgetDate,getBudgetImpactAmount);
+  const hold = CashRules.futureSalaryHold(budgetTransactions,selectedAccountNames,parseBudgetDate,row=>isBudgetSalaryIncomeRow(row)&&!isBusinessTransaction(row,budgetAccountTypes),
+    date=>CashRules.futureBudget(date,billsBudget,monthlyBudget,selectedAccountNames,budgetAccountTypes,futureSpending).total);
   const claimsComingBack = CashRules.pendingClaims(budgetTransactions);
   const monthlyExpensesProtected = CashRules.monthlyReserve(computeBudgetSectionRows(monthlyBudget, "Monthly Expenses"));
   const position = CashRules.cashPosition(available,creditCardOwed,currentBillsProtected,monthlyExpensesProtected,hold);
@@ -454,6 +460,15 @@ function computeBudgetRow(item) {
 
 function computeBudgetSectionRows(items, type) {
   const rows = items.map(item => computeBudgetRow(item));
+  const groups=new Map();
+  rows.forEach(row=>{const k=budgetCategoryKey(row.category);if(!groups.has(k))groups.set(k,[]);groups.get(k).push(row);});
+  for(const group of groups.values())if(group.length>1){
+    let remaining=CashRules.cents(group[0].spent);
+    group.forEach((row,i)=>{
+      const used=i===group.length-1?remaining:Math.min(Math.max(0,remaining),Math.max(0,CashRules.cents(row.allocated)));
+      remaining-=used;row.spent=used/100;row.balance=(CashRules.cents(row.allocated)-used)/100;
+    });
+  }
   const known = new Set(items.map(item => budgetCategoryKey(item.category)));
   budgetTransactions.forEach(transaction => {
     if (clean(transaction["Main Category"]).toLowerCase() !== type.toLowerCase()) return;
