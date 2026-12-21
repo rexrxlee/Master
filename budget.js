@@ -7,7 +7,8 @@ let budgetAutoSaveInFlight = false;
 let budgetEditRevision = 0;
 let budgetSetupDirty = false;
 let extraAllowanceAccounts = [];
-let goalSavingsAccountsForBudget = [];
+let fundingSelectionDirty = false;
+let fundingSelectionRevision = 0;
 
 const BUDGET_SHEET = "Budget Setup";
 const BUDGET_PROJECTION_STORAGE_KEY = "fintrackBudgetProjectionAssumptions";
@@ -37,11 +38,11 @@ async function loadBudgetPage(forceRefresh = false) {
     billsBudget        = readBudgetSection(budgetSheet, "A2:B21", "Bills");
     monthlyBudget      = readBudgetSection(budgetSheet, "F2:G13", "Monthly Expenses");
     applyBudgetFundingMap(budgetSheet);
-    extraAllowanceAccounts = parsePipeList(budgetSheet["AI2"]?.v);
-    goalSavingsAccountsForBudget = parsePipeList(budgetSheet["AD2"]?.v);
     accountsList       = readAccountsSection(budgetSheet, "J2:J10");
     budgetAccountTypes = XLSX.utils.sheet_to_json(budgetSheet, {header: 1, range: "J2:K10"}).map(row => ({name: row[0], type: row[1]}));
 
+    extraAllowanceAccounts = CashRules.fundingAccounts(budgetSheet["AD2"]?.v,budgetAccountTypes);
+    fundingSelectionDirty = false;
     renderBudget();
     log("Budget page loaded.");
   } catch (err) {
@@ -275,7 +276,7 @@ function renderCashLeftPanel() {
   const impactClass = funding.cashLeft > 0 ? "ok" : "danger";
   const impactTitle = funding.cashLeft > 0 ? "Cash left" : "No cash left";
   const protectedText = funding.futureSalaryReceived
-    ? "card payments, current bills, remaining monthly expenses, and next month's budget"
+    ? "card payments, current bills, remaining monthly expenses, and future salary reserved for its recorded month"
     : "card payments, current bills, and remaining monthly expenses";
   const impactText = funding.cashLeft > 0
     ? `${formatCurrency(funding.cashLeft)} remains after protecting ${protectedText}.`
@@ -286,7 +287,7 @@ function renderCashLeftPanel() {
         <div class="extra-allowance-funding-head">
           <div>
             <strong>Cash left</strong>
-            <p>Cash available after card debt and protected budgets. Pending claims are excluded until received.</p>
+            <p>Cash available after card debt and protected budgets. Pending claims are excluded until received. Selected funding accounts are shared with Goals.</p>
           </div>
         </div>
         <div class="extra-allowance-account-list">${accountRows}</div>
@@ -299,7 +300,8 @@ function renderCashLeftPanel() {
           <span>Credit card owed <b>-${formatCurrency(funding.creditCardOwed)}</b></span>
           <span>Current bills protected <b>-${formatCurrency(funding.currentBillsProtected)}</b></span>
           <span>Monthly expenses left protected <b>-${formatCurrency(funding.monthlyExpensesProtected)}</b></span>
-          <span>Next month budget block <b>-${formatCurrency(funding.nextMonthBudgetBlock)}</b></span>
+          <span>Future salary budgets protected <b>-${formatCurrency(funding.nextMonthBudgetBlock)}</b></span>
+          <span>Future salary savings protected <b>-${formatCurrency(funding.futureSalarySavings)}</b></span>
           <span>Goal funds including pending claims <b>${formatCurrency(CashRules.planningTotal(funding.cashLeft,funding.claimsComingBack))}</b></span>
           <span>Pending claims (not included) <b>${formatCurrency(funding.claimsComingBack)}</b></span>
           <span>Cash left <b>${formatCurrency(funding.cashLeft)}</b></span>
@@ -317,6 +319,8 @@ function toggleExtraAllowanceAccount(encodedName, checked) {
   } else {
     extraAllowanceAccounts = extraAllowanceAccounts.filter(account => accountKey(account) !== accountKey(name));
   }
+  fundingSelectionDirty = true;
+  fundingSelectionRevision++;
   renderBudget();
   markBudgetSetupDirty();
 }
@@ -327,7 +331,7 @@ function getExtraAllowanceFundingPosition() {
   const savingsAccounts = (budgetAccountTypes || [])
     .filter(account => clean(account.name) && clean(account.type || "Savings").toLowerCase() === "savings")
     .map(account => {
-      const balance = Math.max(0, balances[account.name] || 0);
+      const balance = balances[account.name] || 0;
       const selected = selectedKeys.has(accountKey(account.name));
       return { name: account.name, balance, selected };
     });
@@ -337,29 +341,12 @@ function getExtraAllowanceFundingPosition() {
   const creditCardOwed = computeBudgetCreditCardOwed();
   const currentBillsProtected = computeCurrentBillsProtected(selectedAccountNames);
   const externallyFundedBills = Math.max(0, computeBudgetSectionRows(billsBudget,"Bills").reduce((sum,row)=>sum+Math.max(0,CashRules.cents(row.balance)),0)/100-currentBillsProtected);
-  const futureSalaryReceived = hasFutureSalaryInSelectedAccounts(selectedAccountNames);
-  const nextMonthBudgetBlock = futureSalaryReceived ? computeNextMonthBudgetBlock(selectedAccountNames) : 0;
+  const hold = CashRules.futureSalaryHold(budgetTransactions,selectedAccountNames,parseBudgetDate,isBudgetSalaryIncomeRow,
+    date=>CashRules.futureBudget(date,billsBudget,monthlyBudget,selectedAccountNames,budgetAccountTypes).total);
   const claimsComingBack = CashRules.pendingClaims(budgetTransactions);
-  // Reserve the pooled monthly remainder. Overspend is already in account/card balances.
   const monthlyExpensesProtected = CashRules.monthlyReserve(computeBudgetSectionRows(monthlyBudget, "Monthly Expenses"));
-  const cashLeft = Math.max(0, available - creditCardOwed - currentBillsProtected - monthlyExpensesProtected - nextMonthBudgetBlock);
-  return { accounts: savingsAccounts, selected, available, creditCardOwed, currentBillsProtected, externallyFundedBills, futureSalaryReceived, nextMonthBudgetBlock, monthlyExpensesProtected, claimsComingBack, cashLeft };
-}
-
-function hasFutureSalaryInSelectedAccounts(selectedAccountNames = []) {
-  if (!selectedAccountNames.length) return false;
-  const selectedKeys = new Set(selectedAccountNames.map(accountKey));
-  const today = new Date();
-  const currentMonthStart = new Date(today.getFullYear(), today.getMonth(), 1);
-  return budgetTransactions.some(row => {
-    const date = parseBudgetDate(row["Date"]);
-    return date &&
-      date >= currentMonthStart &&
-      date.getMonth() !== today.getMonth() &&
-      selectedKeys.has(accountKey(row["Account"])) &&
-      isBudgetSalaryIncomeRow(row) &&
-      Math.abs(getSignedBudgetAmount(row["Amount"])) > 0;
-  });
+  const position = CashRules.cashPosition(available,creditCardOwed,currentBillsProtected,monthlyExpensesProtected,hold);
+  return { accounts: savingsAccounts, selected, available, creditCardOwed, currentBillsProtected, externallyFundedBills, futureSalaryReceived:hold.futureSalary>0, nextMonthBudgetBlock:hold.total, futureSalarySavings:position.bucketTotal, monthlyExpensesProtected, claimsComingBack, cashLeft:position.cash };
 }
 
 function computeCurrentBillsProtected(selectedAccountNames = []) {
@@ -370,38 +357,8 @@ function computeBudgetCreditCardOwed() {
   return CashRules.cardDebt(budgetAccountTypes, budgetTransactions, parseBudgetDate);
 }
 
-function computeNextMonthBudgetBlock(selectedAccountNames = []) {
-  return [...getActiveBillsForNextMonth(selectedAccountNames), ...monthlyBudget]
-    .reduce((sum, item) => sum + Math.max(0, CashRules.budgetAmount(item,new Date(new Date().getFullYear(),new Date().getMonth()+1,1))), 0);
-}
-
-function getActiveBillsForNextMonth(selectedAccountNames = []) {
-  const selectedKeys = new Set(selectedAccountNames.map(accountKey));
-  const today = new Date();
-  const nextMonthStart = new Date(today.getFullYear(), today.getMonth() + 1, 1);
-  return billsBudget.filter(item => {
-    const endDate = parseBudgetDate(item.endDate);
-    if (endDate && endDate < nextMonthStart) return false;
-    const fundingAccount = clean(item.fundingAccount);
-    return !isExternallyFundedNextMonthBill(item, fundingAccount, selectedKeys);
-  });
-}
-
-function isExternallyFundedNextMonthBill(item, fundingAccount, selectedKeys) {
-  if (fundingAccount && selectedKeys.has(accountKey(fundingAccount))) return false;
-  const fundingKey = accountKey(fundingAccount);
-  const categoryKey = accountKey(item.category);
-  return fundingKey.includes("cda") ||
-    fundingKey.includes("pphs") ||
-    categoryKey.includes("myfirstskool") ||
-    categoryKey === "pphs";
-}
-
 function isBudgetSalaryIncomeRow(row) {
-  const main = clean(row["Main Category"]).toLowerCase();
-  const sub = clean(row["Sub Category"]).toLowerCase();
-  const transaction = clean(row["Transaction"]).toLowerCase();
-  return main === "income" && (sub.includes("salary") || transaction.includes("salary"));
+  return CashRules.isSalary(row);
 }
 
 function computePendingClaimsForAccounts(accountNames = []) {
@@ -997,10 +954,12 @@ async function saveBudgetSetupToExcel(options = {}) {
     const snapshot=[
       {sheetName:'Budget Setup',rangeAddress:'A2:B21',values:buildSaveValues(billsBudget,20)},
       {sheetName:'Budget Setup',rangeAddress:'F2:G13',values:buildSaveValues(monthlyBudget,12)},
-      {sheetName:'Budget Setup',rangeAddress:'AE2:AE2',values:[[JSON.stringify(buildBudgetFundingMap())]]},
-      {sheetName:'Budget Setup',rangeAddress:'AI2:AI2',values:[[extraAllowanceAccounts.join('|')]]}
+      {sheetName:'Budget Setup',rangeAddress:'AE2:AE2',values:[[JSON.stringify(buildBudgetFundingMap())]]}
     ];
+    const selectionRevision=fundingSelectionRevision;
+    if(fundingSelectionDirty) snapshot.push({sheetName:BUDGET_SHEET,rangeAddress:"AD2:AD2",values:[[extraAllowanceAccounts.join("|")]]});
     await writeExcelRanges(snapshot);
+    if(selectionRevision===fundingSelectionRevision) fundingSelectionDirty=false;
     budgetSetupDirty = savedRevision !== budgetEditRevision;
     setBudgetAutoSaveStatus(budgetSetupDirty ? "Newer changes still need saving" : "Saved to Excel", budgetSetupDirty ? "warn" : "ok");
     if (!silent) alert(budgetSetupDirty ? "Budget saved. Newer changes still need saving." : "Budget saved to Excel.");

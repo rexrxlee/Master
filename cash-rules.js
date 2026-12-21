@@ -31,7 +31,12 @@ const CashRules = (() => {
   // Reserve bills funded by selected cash accounts or credit cards; protect unknown funding.
   function billReserve(rows,selected,accounts){return rows.reduce((sum,r)=>sum+(protectsBill(r.fundingAccount,selected,accounts)?Math.max(0,cents(r.balance)):0),0)/100;}
   function budgetMonth(date=new Date()){return date.getFullYear()+'-'+String(date.getMonth()+1).padStart(2,'0');}
+  function activeBudget(row,date=new Date()){
+    const end=row.endDate?new Date(row.endDate+"T23:59:59"):null;
+    return !end||Number.isNaN(+end)||end>=new Date(date.getFullYear(),date.getMonth(),1);
+  }
   function budgetAmount(row,date=new Date()){
+    if(!activeBudget(row,date))return 0;
     const value=row.monthOverrides?.[budgetMonth(date)];
     return value!==undefined&&value!==null&&value!==''&&Number.isFinite(Number(value))&&Number(value)>=0?Number(value):Number(row.allocated)||0;
   }
@@ -46,5 +51,42 @@ const CashRules = (() => {
       return sum+Math.min(amount,claim||amount);
     },0)/100;
   }
-  return {budgetMonth,budgetAmount,planningTotal,cents,cardDebt,protectsBill,billReserve,monthlyReserve,pendingClaims};
+  function fundingAccounts(value,accounts){
+    const selected=new Set(String(value??'').split('|').map(key).filter(Boolean));
+    return accounts.filter(a=>key(a.type||'Savings')==='savings'&&selected.has(key(a.name))).map(a=>String(a.name).trim());
+  }
+  function futureBudget(monthDate,bills,monthly,selected,accounts){
+    const active=row=>activeBudget(row,monthDate);
+    const effective=row=>({...row,allocated:budgetAmount(row,monthDate)});
+    const billRows=bills.filter(active).filter(r=>protectsBill(r.fundingAccount,selected,accounts)).map(effective);
+    const monthlyRows=monthly.filter(active).map(effective);
+    return {bills:billRows,monthly:monthlyRows,total:Math.max(0,[...billRows,...monthlyRows].reduce((sum,r)=>sum+cents(r.allocated),0))/100};
+  }
+  function futureSalaryHold(rows,selected,parseDate,isSalary,budgetForMonth,today=new Date()){
+    const names=new Set(selected.map(key)), months=new Map(), current=budgetMonth(today);
+    for(const row of rows){
+      const date=parseDate(row.Date), amount=cents(row.Amount);
+      if(!date||budgetMonth(date)<=current||!names.has(key(row.Account))||!isSalary(row)||amount<=0)continue;
+      const month=budgetMonth(date);months.set(month,(months.get(month)||0)+amount);
+    }
+    const details=[...months].sort(([a],[b])=>a.localeCompare(b)).map(([monthKey,amount])=>{
+      const [year,month]=monthKey.split('-').map(Number);
+      const budget=Math.max(0,cents(budgetForMonth(new Date(year,month-1,1))));
+      const reserve=Math.min(amount,budget)/100;
+      return {monthKey,futureSalary:amount/100,budgetForMonth:budget/100,budgetReserve:reserve,reserve};
+    });
+    return {details,total:details.reduce((sum,r)=>sum+cents(r.reserve),0)/100,futureSalary:[...months.values()].reduce((a,b)=>a+b,0)/100};
+  }
+  function cashPosition(savings,debt,bills,monthly,hold){
+    const before=cents(savings)-cents(debt)-cents(bills)-cents(monthly)-cents(hold.total);
+    let remaining=Math.max(0,before);
+    const buckets=hold.details.map(r=>{
+      const surplus=Math.max(0,cents(r.futureSalary)-cents(r.budgetReserve??r.reserve));
+      const bucket=Math.min(surplus,remaining);remaining-=bucket;
+      return {...r,surplus:surplus/100,goalBucket:bucket/100};
+    });
+    return {before:before/100,shortfall:Math.max(0,-before)/100,afterBudget:Math.max(0,before)/100,buckets,bucketTotal:(Math.max(0,before)-remaining)/100,cash:remaining/100};
+  }
+  function isSalary(row){return key(row["Main Category"])==="income"&&(key(row["Sub Category"])==="salary"||(!key(row["Sub Category"])&&key(row.Transaction)==="salary"));}
+  return {activeBudget,isSalary,fundingAccounts,futureBudget,futureSalaryHold,cashPosition,budgetMonth,budgetAmount,planningTotal,cents,cardDebt,protectsBill,billReserve,monthlyReserve,pendingClaims};
 })();

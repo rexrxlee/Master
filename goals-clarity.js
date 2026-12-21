@@ -45,7 +45,7 @@ function clarityGoalRows(model) {
     const target=compactMoney(state.effectiveTarget);
     const gap=compactMoney(insurance?state.insuranceGap:Math.max(0,target-projected));
     const unknown=insurance?state.insuranceUnverified:state.deadlineMo===null||state.deadlineMo>=model.MONTHS;
-    const status=unknown?'Check deadline':gap>=.01?'Shortfall':now>=target?(backing.claims>.005?'Covered incl. pending claims':'Covered now'):'On track · forecast';
+    const status=unknown?'Check deadline':gap>=.01?'Shortfall':now>=target?(backing.unbacked>.005?'Assignment not fully funded':backing.claims>.005?'Covered incl. pending claims':'Covered now'):'On track · forecast';
     return {idx,name:state.name,insurance,state,assigned,backing,recorded,now,proposed,future,projected,target,gap,unknown,status,month};
   });
 }
@@ -105,7 +105,7 @@ function renderClarityForecast() {
     document.getElementById(`cgBar_${r.idx}`).style.width=Math.min(100,100*r.now/Math.max(1,r.target))+'%';
     document.getElementById(`cgStatus_${r.idx}`).textContent=`${due} · ${r.insurance?(r.state.recurringKind==='propertyTax'?'Next tax payment':'Next premium cycle'): 'Projected by deadline'}: ${formatCurrency(r.projected)}${r.recorded?` · ${formatCurrency(r.recorded)} earlier recorded progress`:''}`;
     const line=(label,n)=>`<div class="gc-ledger-row"><span>${label}</span><b>${formatCurrency(n)}</b></div>`;
-    let detail=`${line('Assigned cash',r.backing.cash)}${line('+ Assigned pending claims',r.backing.claims)}${r.recorded?line('+ Earlier recorded progress',r.recorded):''}${line('+ Proposed from unassigned funds',r.proposed)}${line('+ Future income & adjustments',r.future)}${line('= Projected funding',r.projected)}${line('Target',r.target)}<p>Progress includes assigned cash, pending claims and recorded progress. Forecast amounts are estimates.</p>`;
+    let detail=`${line('Assigned cash',r.backing.cash)}${line('+ Assigned pending claims',r.backing.claims)}${r.backing.unbacked>.005?line('+ Unfunded assignment',r.backing.unbacked):''}${r.recorded?line('+ Earlier recorded progress',r.recorded):''}${line('+ Proposed from unassigned funds',r.proposed)}${line('+ Future income & adjustments',r.future)}${line('= Projected funding',r.projected)}${line('Target',r.target)}<p>Progress includes assigned cash, pending claims and recorded progress. Forecast amounts are estimates.</p>`;
     if(r.insurance){detail+=`<div class="gc-table-wrap"><table><thead><tr><th>Ready by</th><th>${r.state.recurringKind==='propertyTax'?'Tax payment':'Premiums'}</th><th>Projected</th><th>Status</th></tr></thead><tbody>${r.state.insuranceMilestones.map(m=>`<tr><td>${escapeHtml(m.fundBy)}${m.current?'':' · renewal'}</td><td>${formatCurrency(m.amount)}</td><td>${formatCurrency(m.projected)}</td><td>${!m.inRange?'Beyond range':m.gap>=.01?formatCurrency(m.gap)+' short':'On track'}</td></tr>`).join('')}</tbody></table></div><p>${r.state.recurringKind==='propertyTax'?'Future annual tax is estimated at the current bill amount.':'Premium funding is scheduled at least 30 days before payment.'} The target above covers only the next payment cycle. The shared forecast includes payment years ${r.state.recurringForecastYears.join(" and ")}. The window advances after the earlier year is fully paid.</p>`;}
     document.getElementById(`gcBreakdown_${r.idx}`).innerHTML=detail;
     document.getElementById(`cgAssignedMetric_${r.idx}`).textContent=formatCurrency(r.assigned);
@@ -150,12 +150,14 @@ function renderClarityMonthly(model) {
     const parts=clarityRoundedParts([...model.allocationData.map(a=>a[m]||0),model.unallocatedData[m]||0]);
     const allocated=compactMoney(parts.slice(0,-1).reduce((s,n)=>s+n,0));
     const opening=m===0?cash.assigned:0;
-    const available=compactMoney(ledger.available+opening);
-    const summary=m===0?'Existing cash · proposed split':'Income forecast · after budget';
+    const unbacked=m===0?Math.max(0,-cash.free):0;
+    const splitTotal=compactMoney(ledger.available+opening);
+    const available=compactMoney(splitTotal-unbacked);
+    const summary=m===0?'Existing funds · proposed split':'Income forecast · after budget';
     html+=`<details class="gc-month" ${m===0?'open':''}><summary><span><b>${escapeHtml(model.fullLabels[m])}</b><small>${summary}</small></span><strong>${formatCurrency(available)}</strong></summary><div class="gc-month-body"><div class="gc-month-source"><h4>Money available</h4>`;
     const line=clarityMonthlyLedgerRow;
     if(m===0){
-      html+=line('Cash available now',dep.deployable)+line('Pending claims',dep.claimReceivableForGoals||0,'Expected reimbursements, not received cash',true)+line('Already assigned to goals',opening)+line('Unassigned funds for this month',ledger.base);
+      html+=line('Cash available now',dep.deployable)+line('Pending claims',dep.claimReceivableForGoals||0,'Expected reimbursements, not received cash',true)+line('Total goal funds including claims',goalAssignableFunds(dep),'',false,'total')+line('Already assigned to goals',opening)+line('Unassigned funds for this month',ledger.base)+(unbacked>.005?line('Unfunded opening assignments',unbacked,'Must be covered by future income or reduced',true):'');
     }else{
       const monthDate=new Date(model.today.getFullYear(),model.today.getMonth()+m,1);
       html+=line(ledger.recordedSalary?'Salary received early':'Estimated recurring salary',ledger.salary)+claritySalaryBreakdown(ledger,monthDate)+line('Budget reserve',-ledger.budget);
@@ -167,11 +169,11 @@ function renderClarityMonthly(model) {
     }
     html+=clarityAdjustmentBreakdown(ledger);
     if(ledger.budgetDeficit>.005)html+=line('This month’s budget shortfall',-ledger.budgetDeficit);
-    if(ledger.carryIn>.005)html+=line('Earlier cash shortfall',-ledger.carryIn);
+    if(ledger.carryIn>.005)html+=line(m===0?'Opening cash and assignment shortfall':'Earlier cash and assignment shortfall',-ledger.carryIn);
     if(ledger.carryOut>.005)html+=line('Uncovered shortfall carried forward',ledger.carryOut,'Not spendable cash; remaining deficit',true);
-    html+=`<div class="gc-ledger-row total"><span>Available for this split</span><b>${formatCurrency(available)}</b></div>${ledger.carryOut>.005?`<p class="gc-alert">${formatCurrency(ledger.carryOut)} shortfall carries forward.</p>`:''}</div><div class="gc-month-dest"><h4>${m===0?'Proposed assignments':'Planned contributions'}</h4>`;
+    html+=`<div class="gc-ledger-row total"><span>${m===0&&unbacked>.005?'Funded portion of split':'Available for this split'}</span><b>${formatCurrency(available)}</b></div>${ledger.carryOut>.005?`<p class="gc-alert">${formatCurrency(ledger.carryOut)} shortfall carries forward.</p>`:''}</div><div class="gc-month-dest"><h4>${m===0?'Proposed assignments':'Planned contributions'}</h4>`;
     model.goalState.forEach((g,i)=>{const n=compactMoney(parts[i]+(m===0?Number(goalsData[i].manualSaved||0):0));if(n>.005)html+=`<div class="gc-ledger-row"><span>${escapeHtml(g.name)}${g.insuranceMilestones?'<small>Includes renewals as their saving windows open</small>':''}</span><b>${formatCurrency(n)}</b></div>`;});
-    html+=`<div class="gc-ledger-row"><span>Unallocated</span><b>${formatCurrency(parts.at(-1))}</b></div><div class="gc-ledger-row total"><span>Total</span><b>${formatCurrency(compactMoney(allocated+opening+parts.at(-1)))}</b></div></div></div></details>`;
+    html+=`<div class="gc-ledger-row"><span>Unallocated</span><b>${formatCurrency(parts.at(-1))}</b></div><div class="gc-ledger-row total"><span>${unbacked>.005?'Total planned (includes unfunded)':'Total'}</span><b>${formatCurrency(compactMoney(allocated+opening+parts.at(-1)))}</b></div></div></div></details>`;
   }
   document.getElementById('compactGoalTimeline').innerHTML=html+'</div><p class="gc-note">The same forecast powers the goal cards and this monthly split. Cashflow additions first cover any cash shortfall, then follow the selected goal or shared priorities. Amounts are rounded together so displayed totals reconcile. Insurance and annual property tax contributions include renewals in the earliest unpaid payment year and following year only; they do not increase the next-payment target.</p>';
 }

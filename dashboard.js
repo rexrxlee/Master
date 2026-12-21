@@ -63,7 +63,7 @@ async function loadDashboard(forceRefresh = false) {
       import("./property-tax-engine.js?v=1"),
       import("./property-tax-storage.js?v=1")
     ]);
-    await import("./goals.js?v=monthly-breakdown-1");
+    await import("./goals.js?v=reconcile-1");
     const financePlan = await window.calculateFinancePlanFromWorkbook(workbook);
     financePlanGoalCash = financePlan.freeCash;
     financePlanMonthlyBudget = financePlan.monthlySpend;
@@ -105,7 +105,7 @@ function readDashboardBudgetSection(sheet, range) {
   return rows
     .map(row => ({
       category: clean(row[0]),
-      allocated: CashRules.budgetAmount({allocated:Number(String(row[1] ?? "").replace(/[$,]/g, ""))||0,monthOverrides:(metadata["monthly expenses|"+clean(row[0]).toLowerCase()]||{}).monthOverrides})
+      allocated: CashRules.budgetAmount({allocated:Number(String(row[1] ?? "").replace(/[$,]/g, ""))||0,...((metadata["monthly expenses|"+clean(row[0]).toLowerCase()]||{}))})
     }))
     .filter(row => row.category !== "");
 }
@@ -743,14 +743,16 @@ function computeMonthlyExpenseBudgetPosition(data) {
   const daysElapsed = Math.max(1, today.getDate());
   const daysLeft = Math.max(1, daysInMonth - today.getDate() + 1);
 
-  const allocatedByCategory = {};
+  const allocatedByCategory = Object.create(null);
+  const categoryLabels=Object.create(null);
   monthlyExpenseBudgetRows.forEach(row => {
-    const category = clean(row.category);
+    const category = clean(row.category).toLowerCase();
     if (!category) return;
+    categoryLabels[category]=row.category;
     allocatedByCategory[category] = (allocatedByCategory[category] || 0) + row.allocated;
   });
 
-  const spentByCategory = {};
+  const spentByCategory = Object.create(null);
   (data || []).forEach(row => {
     const rowDate = parseExcelDate(row["Date"]);
     if (!rowDate) return;
@@ -758,7 +760,8 @@ function computeMonthlyExpenseBudgetPosition(data) {
     if (clean(row["Main Category"]).toLowerCase() !== "monthly expenses") return;
     if (isBusinessTransaction(row, configuredAccounts)) return;
 
-    const category = clean(row["Sub Category"]) || "Uncategorised";
+    const category = clean(row["Sub Category"]).toLowerCase();
+    if(!categoryLabels[category])categoryLabels[category]=clean(row["Sub Category"])||"Uncategorised";
     const amount = getAmount(row["Amount"]);
     const personalSpend = isClaimableRow(row) ? Math.max(0, amount - getClaimAmount(row)) : amount;
     spentByCategory[category] = (spentByCategory[category] || 0) + personalSpend;
@@ -776,7 +779,7 @@ function computeMonthlyExpenseBudgetPosition(data) {
     const projectedSpend = spent / daysElapsed * daysInMonth;
     const projectedBalance = allocated - projectedSpend;
     return {
-      category,
+      category:categoryLabels[category]||category,
       allocated,
       spent,
       balance,
