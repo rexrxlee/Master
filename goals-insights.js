@@ -100,7 +100,7 @@ function goalScenarioOutcome(g,i,model) {
   } else {
     if(deadline===null||deadline>=model.MONTHS)return {tone:'unknown',label:'Cannot verify deadline',detail:goalTiming(g,model)};
     const gap=Math.max(0,g.effectiveTarget-(model.progressDollars[i]?.[Math.max(0,deadline)]||0));
-    if(gap>.005)return {tone:'late',label:'Short '+formatCurrency(gap)+' at target',detail:done===null?'Not fully funded within forecast':model.monthLabel(done,true)+' · '+Math.max(0,done-deadline)+' months late'};
+    if(gap>.005){const deferred=goalFundingGroup(g)==='Wants'&&model.monthLedger?.[Math.max(0,deadline)]?.wantsDeferredForNeeds;return {tone:'late',label:'Short '+formatCurrency(gap)+' at target',detail:(deferred?'Deferred: Needs funded first · ':'')+(done===null?'Not fully funded within forecast':model.monthLabel(done,true)+' · '+Math.max(0,done-deadline)+' months late')};}
   }
   if(done===0)return {tone:'early',label:model.pendingClaimsForPlan>0?'Covered incl. expected claims':'Covered now',detail:model.pendingClaimsForPlan>0?'Conditional on reimbursements arriving':'Target funded from current cash'};
   const early=done===null||deadline===null?0:deadline-done;
@@ -117,7 +117,7 @@ function goalScenarioHTML(result,baseline,delta) {
     const change=old===now?'No timing change':old===null&&now!==null?'Now forecast to finish':now===null?'No longer forecast to finish':Math.abs(old-now)+' month'+(Math.abs(old-now)===1?'':'s')+(now<old?' earlier':' later')+' than original';
     return `<tr><th scope="row">${escapeHtml(g.name)}</th><td><span class="gi-outcome gi-${outcome.tone}">${escapeHtml(outcome.label)}</span><small>${escapeHtml(outcome.detail)}</small></td><td>${escapeHtml(change)}</td></tr>`;
   });
-  return `<div class="gi-result-head ${result.ok?'gi-result-ok':'gi-result-alert'}"><strong>${title}</strong><span>${delta===0?'Original plan':delta>0?formatCurrency(delta)+' added':formatCurrency(-delta)+' removed'} · temporary preview</span>${notes.length?'<p>'+escapeHtml(notes.join('. '))+'</p>':''}</div><div class="gc-table-wrap"><table class="gi-table gi-outcomes"><thead><tr><th>Goal</th><th>Result at target</th><th>Change from original</th></tr></thead>${rows}</table></div><p class="gc-note">Targets include buffers. Insurance checks every funding deadline, including later renewals. Pending claims must arrive before their goal deadlines. Future income and spending remain estimates.</p>`;
+  return `<div class="gi-result-head ${result.ok?'gi-result-ok':'gi-result-alert'}"><strong>${title}</strong><span>${delta===0?'Original plan':delta>0?formatCurrency(delta)+' added':formatCurrency(-delta)+' removed'} · temporary preview</span>${notes.length?'<p>'+escapeHtml(notes.join('. '))+'</p>':''}</div><div class="gc-table-wrap"><table class="gi-table gi-outcomes"><thead><tr><th>Goal</th><th>Result at target</th><th>Change from original</th></tr></thead>${rows}</table></div><p class="gc-note">Needs and their buffers are funded before Wants. Existing saved assignments stay in place until you choose Suggest assignments and save. Insurance checks every funding deadline, including later renewals. Pending claims must arrive before their goal deadlines. Future income and spending remain estimates.</p>`;
 }
 function setupGoalSandbox(model) {
   const slider=document.getElementById('giCashSlider'), output=document.getElementById('giCashValue'), chart=document.getElementById('giTimeline'), status=document.getElementById('giScenarioStatus');
