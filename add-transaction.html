@@ -499,6 +499,10 @@
     .btn-edit-delete:hover { background: #fdf0f0; }
     .btn-edit-cancel { background: var(--bg); color: var(--muted); border-color: var(--border); }
 
+    .tx-search-pagination { display:flex; align-items:center; justify-content:center; gap:12px; padding:12px; }
+    .tx-search-pagination[hidden] { display:none; }
+    .tx-search-pagination button { cursor:pointer; padding:6px 12px; border:1px solid var(--border); background:var(--surface, white); color:inherit; border-radius:6px; }
+    .tx-search-pagination button:disabled { opacity:.45; cursor:default; }
     .tx-empty { padding: 32px; text-align: center; color: var(--muted); font-size: 13px; }
 
     @media (max-width: 640px) {
@@ -757,7 +761,7 @@
         <span class="card-badge" id="recentTxBadge">—</span>
       </div>
       <div class="tx-filter-bar">
-        <input id="txFilterText" type="text" placeholder="Search description, sub category, account…" oninput="applyTxFilter()">
+        <input id="txFilterText" type="text" placeholder="Search description, sub category, account…" oninput="scheduleTxFilter()">
         <select id="txFilterMainCat" onchange="applyTxFilter()">
           <option value="">All Categories</option>
         </select>
@@ -766,6 +770,11 @@
       <div id="txTableBody">
         <div class="tx-empty">Loading…</div>
       </div>
+      <nav id="txSearchPagination" class="tx-search-pagination" aria-label="Transaction search pages" hidden>
+        <button type="button" id="txSearchPrev" onclick="changeTxSearchPage(-1)">Previous</button>
+        <span id="txSearchPageLabel" aria-live="polite"></span>
+        <button type="button" id="txSearchNext" onclick="changeTxSearchPage(1)">Next</button>
+      </nav>
     </div>
 
   </main>
@@ -779,7 +788,7 @@ function initGlobalNav(){const saved=localStorage.getItem("fintrackNavHidden");a
   <script src="config.js"></script>
   <script src="onedrive.js?v=quiet-sync-1"></script>
   <script src="business.js"></script>
-  <script src="add-transaction.js?v=quiet-sync-1"></script>
+  <script src="add-transaction.js?v=fast-search-1"></script>
   <script>
     let claimsBannerOpen = false;
     function toggleClaimsBanner() {

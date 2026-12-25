@@ -6,6 +6,13 @@ let currentMode = "transaction";
 let isClaimable = false;
 let recentRows = [];               // raw rows from sheet
 let filteredRecentRows = [];       // after applying search/category filter
+let txSearchIndex = null;          // rebuilt only when history is loaded or changed
+let txSearchTimer = null;
+let txSearchPage = 0;
+let txLastSearch = null;
+const TX_SEARCH_PAGE_SIZE = 50;
+const TX_SEARCH_DEBOUNCE_MS = 200;
+const TX_SEARCH_CURRENCY = new Intl.NumberFormat("en-SG", {style:"currency", currency:"SGD", minimumFractionDigits:2});
 let recurringSuggestions = [];      // strict recurring matches from transaction history
 let transactionRefreshInFlight = false;
 let claimHeadersReady = false;
@@ -1404,9 +1411,10 @@ function rawDateToInputValue(value) {
 }
 
 function renderRecentTransactions() {
+  txSearchIndex = null;
   renderAccountBalanceGlance();
   renderBusinessPaymentSplit();
-  applyTxFilter();
+  applyTxFilter(false);
 }
 
 function computeTransactionAccountBalances(accountList, rows) {
@@ -1508,28 +1516,67 @@ function populateTxFilterCategories() {
   });
 }
 
-function applyTxFilter() {
-  const text    = (document.getElementById("txFilterText")?.value ?? "").toLowerCase().trim();
+function buildTxSearchIndex(rows) {
+  // Normalize each date and search field once, not on every sort comparison
+  // or keystroke. Retain the actual rows (including their Excel row numbers).
+  return rows.map(row => ({
+    row,
+    date: rawDateToInputValue(row.date),
+    fields: [row.transaction, row.subCat, row.account, row.claimAccount, row.expenseFor]
+      .map(value => String(value ?? "").toLowerCase())
+  })).filter(entry => entry.date)
+    .sort((a, b) => a.date === b.date ? 0 : a.date < b.date ? 1 : -1);
+}
+
+function scheduleTxFilter() {
+  if (txSearchTimer !== null) clearTimeout(txSearchTimer);
+  txSearchTimer = setTimeout(() => {
+    txSearchTimer = null;
+    applyTxFilter();
+  }, TX_SEARCH_DEBOUNCE_MS);
+}
+
+function applyTxFilter(resetPage = true) {
+  if (txSearchTimer !== null) clearTimeout(txSearchTimer);
+  txSearchTimer = null;
+  const text = (document.getElementById("txFilterText")?.value ?? "").toLowerCase().trim();
   const mainCat = (document.getElementById("txFilterMainCat")?.value ?? "");
+  if (txSearchIndex === null) txSearchIndex = buildTxSearchIndex(recentRows);
 
-  const sorted = [...recentRows]
-    .filter(r => rawDateToInputValue(r.date))
-    .sort((a, b) => rawDateToInputValue(b.date).localeCompare(rawDateToInputValue(a.date)));
-
-  // Keep the default view recent, but search/filter across the full history.
-  const rows = text || mainCat ? sorted : sorted.slice(0, 50);
-  filteredRecentRows = rows.filter(r => {
-    const matchesCat  = !mainCat || r.mainCat === mainCat;
-    const matchesText = !text ||
-      r.transaction.toLowerCase().includes(text) ||
-      r.subCat.toLowerCase().includes(text) ||
-      r.account.toLowerCase().includes(text) ||
-      r.claimAccount.toLowerCase().includes(text) ||
-      (r.expenseFor || "").toLowerCase().includes(text);
-    return matchesCat && matchesText;
-  });
-
+  // Default remains the most recent 50. Filters still search all dated rows.
+  const entries = text || mainCat
+    ? txSearchIndex.filter(entry => (!mainCat || entry.row.mainCat === mainCat) &&
+        (!text || entry.fields.some(field => field.includes(text))))
+    : txSearchIndex.slice(0, TX_SEARCH_PAGE_SIZE);
+  filteredRecentRows = entries.map(entry => entry.row);
+  const signature = JSON.stringify([text, mainCat]);
+  if (resetPage || txLastSearch !== signature) txSearchPage = 0;
+  else txSearchPage = Math.min(txSearchPage, Math.max(0, Math.ceil(filteredRecentRows.length / TX_SEARCH_PAGE_SIZE) - 1));
+  txLastSearch = signature;
   renderRecentTransactionsTable();
+}
+
+function changeTxSearchPage(delta) {
+  if (txSearchTimer !== null) { applyTxFilter(); return; }
+  const last = Math.max(0, Math.ceil(filteredRecentRows.length / TX_SEARCH_PAGE_SIZE) - 1);
+  const next = Math.min(last, Math.max(0, txSearchPage + delta));
+  if (next === txSearchPage) return;
+  txSearchPage = next;
+  renderRecentTransactionsTable();
+}
+
+function renderTxSearchPagination() {
+  const nav = document.getElementById("txSearchPagination");
+  if (!nav) return;
+  const total = filteredRecentRows.length;
+  const pages = Math.ceil(total / TX_SEARCH_PAGE_SIZE);
+  nav.hidden = pages <= 1;
+  const label = document.getElementById("txSearchPageLabel");
+  const prev = document.getElementById("txSearchPrev");
+  const next = document.getElementById("txSearchNext");
+  if (label) label.textContent = `Page ${txSearchPage + 1} of ${pages}`;
+  if (prev) prev.disabled = txSearchPage === 0;
+  if (next) next.disabled = txSearchPage >= pages - 1;
 }
 
 function clearTxFilter() {
@@ -1585,17 +1632,19 @@ function renderRecentTransactionsTable() {
   if (!container) return;
 
   const badge = document.getElementById("recentTxBadge");
-  if (badge) badge.textContent = filteredRecentRows.length + " shown";
+  const total = filteredRecentRows.length;
+  const start = txSearchPage * TX_SEARCH_PAGE_SIZE;
+  const visibleRows = filteredRecentRows.slice(start, start + TX_SEARCH_PAGE_SIZE);
+  openEditPanel = null;
+  if (badge) badge.textContent = total > TX_SEARCH_PAGE_SIZE
+    ? `${start + 1}–${start + visibleRows.length} of ${total} matches`
+    : total + " shown";
+  renderTxSearchPagination();
 
   if (filteredRecentRows.length === 0) {
     container.innerHTML = '<div class="tx-empty">No transactions match the filter.</div>';
     return;
   }
-
-  const allMainCats = [...new Set(Object.keys(categories))].sort();
-  const extraCats   = ["Income", "Transfer", "Saving Goals"].filter(c => !allMainCats.includes(c));
-  const allCats     = [...allMainCats, ...extraCats];
-  const allAccounts = accounts.map(a => a.name);
 
   const duplicates=findPossibleRecentDuplicates(filteredRecentRows);
   let html = `<p class="tx-duplicate-summary" role="status">Duplicate check: top ${Math.min(30,filteredRecentRows.length)} filtered results · ${duplicates.size} possible duplicate${duplicates.size===1?'':'s'}. Review highlighted entries; nothing is changed automatically.</p>
@@ -1608,28 +1657,20 @@ function renderRecentTransactionsTable() {
       <span></span>
     </div>`;
 
-  filteredRecentRows.forEach(row => {
+  visibleRows.forEach(row => {
     const idx     = row._rowIndex;
     const possible=duplicates.get(idx);
     const duplicateHint=possible?possible[0].reason+' · matches Excel row'+(possible.length>1?'s ':' ')+possible.map(item=>item.row).join(', '):'';
     const duplicateBadge=possible?`<small class="tx-duplicate-badge" title="${escapeHtml(duplicateHint)}">Possible duplicate · row${possible.length>1?'s':''} ${possible.map(item=>item.row).join(', ')}</small>`:'';
-    const dateVal = rawDateToInputValue(row.date);
     const dispDate = formatDisplayDate(row.date);
     const amt     = parseFloat(String(row.amount).replace(/[$,]/g, "")) || 0;
-    const amtStr  = amt.toLocaleString("en-SG", { style: "currency", currency: "SGD", minimumFractionDigits: 2 });
+    const amtStr  = TX_SEARCH_CURRENCY.format(amt);
     const catLabel = [row.mainCat, row.subCat].filter(Boolean).join(" › ");
     const claimAmt = getClaimAmount(row);
     const isPartialClaim = row.claimable === "Yes" && claimAmt > 0 && claimAmt < amt;
     const claimBadge = row.claimable === "Yes"
       ? `<span style="font-size:10px;background:#fff3e0;color:#e67e22;border:1px solid #f0c080;border-radius:4px;padding:1px 5px;margin-left:4px;" title="Claim amount: ${formatAmount(claimAmt)}">${isPartialClaim ? "🔖 Partial" : "🔖"}</span>`
       : "";
-
-    const catOptions   = allCats.map(c =>
-      `<option value="${c}" ${c === row.mainCat ? "selected" : ""}>${c}</option>`).join("");
-    const acctOptions  = allAccounts.map(a =>
-      `<option value="${a}" ${a === row.account ? "selected" : ""}>${a}</option>`).join("");
-    const claimAcctOptions = `<option value="">-- Not set --</option>` + allAccounts.map(a =>
-      `<option value="${a}" ${a === row.claimAccount ? "selected" : ""}>${a}</option>`).join("");
 
     html += `
       <div class="tx-row${possible?' tx-possible-duplicate':''}" title="${escapeHtml(duplicateHint)}" id="tx-row-${idx}" onclick="toggleEditPanel(${idx})">
@@ -1640,7 +1681,30 @@ function renderRecentTransactionsTable() {
         <span class="tx-row-account">${escapeHtml(row.account)}</span>
         <span class="tx-row-actions"><span class="tx-row-chevron">▾</span></span>
       </div>
-      <div class="tx-edit-panel" id="tx-edit-${idx}">
+      `;
+  });
+
+  container.innerHTML = html;
+}
+
+// Edit controls are created only after a row is opened, never for every match.
+function buildTxEditPanel(row) {
+  const idx = row._rowIndex;
+  const dateVal = rawDateToInputValue(row.date);
+  const amt = parseFloat(String(row.amount).replace(/[$,]/g, "")) || 0;
+  const allMainCats = [...new Set(Object.keys(categories))].sort();
+  const extraCats   = ["Income", "Transfer", "Saving Goals"].filter(c => !allMainCats.includes(c));
+  const allCats     = [...allMainCats, ...extraCats];
+  const allAccounts = accounts.map(a => a.name);
+
+  const catOptions = allCats.map(c =>
+    `<option value="${escapeHtml(c)}" ${c === row.mainCat ? "selected" : ""}>${escapeHtml(c)}</option>`).join("");
+  const acctOptions = allAccounts.map(a =>
+    `<option value="${escapeHtml(a)}" ${a === row.account ? "selected" : ""}>${escapeHtml(a)}</option>`).join("");
+  const claimAcctOptions = `<option value="">-- Not set --</option>` + allAccounts.map(a =>
+    `<option value="${escapeHtml(a)}" ${a === row.claimAccount ? "selected" : ""}>${escapeHtml(a)}</option>`).join("");
+
+  return `<div class="tx-edit-panel" id="tx-edit-${idx}">
         <div class="tx-edit-grid">
           <div class="ef"><label>Date</label><input type="date" id="edit-date-${idx}" value="${dateVal}"></div>
           <div class="ef"><label>Description</label><input type="text" id="edit-desc-${idx}" value="${escapeHtml(row.transaction)}"></div>
@@ -1671,17 +1735,26 @@ function renderRecentTransactionsTable() {
           <button class="btn-edit-cancel" onclick="toggleEditPanel(${idx}); event.stopPropagation();">Cancel</button>
         </div>
       </div>`;
-  });
-
-  container.innerHTML = html;
 }
 
 let openEditPanel = null;
 
 function toggleEditPanel(idx) {
-  const panel = document.getElementById("tx-edit-" + idx);
-  const row   = document.getElementById("tx-row-"  + idx);
-  if (!panel) return;
+  // Flush a queued search before opening an editor so it cannot later
+  // replace the newly opened form while the user is typing.
+  if (txSearchTimer !== null) applyTxFilter();
+  let panel = document.getElementById("tx-edit-" + idx);
+  const row = document.getElementById("tx-row-" + idx);
+  if (!row) return;
+  if (!panel) {
+    const start = txSearchPage * TX_SEARCH_PAGE_SIZE;
+    const transaction = filteredRecentRows.slice(start, start + TX_SEARCH_PAGE_SIZE)
+      .find(item => item._rowIndex === idx);
+    if (!transaction) return;
+    row.insertAdjacentHTML("afterend", buildTxEditPanel(transaction));
+    panel = document.getElementById("tx-edit-" + idx);
+    if (!panel) return;
+  }
 
   const isOpen = panel.classList.contains("open");
 
