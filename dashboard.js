@@ -64,7 +64,7 @@ async function loadDashboard(forceRefresh = false) {
       import("./property-tax-engine.js?v=1"),
       import("./property-tax-storage.js?v=1")
     ]);
-    await import("./goals.js?v=cashflow-reserve-1");
+    await import("./goals.js?v=deadline-needs-1");
     const financePlan = await window.calculateFinancePlanFromWorkbook(workbook);
     financeForecast=financePlan;
     financePlanGoalCash = financePlan.freeCash;
