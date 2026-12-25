@@ -10,7 +10,7 @@ function switchGoalView(view) {
 }
 function goalDisplayGroup(goal,index){
   const group=goal.group || goalsData[index]?.group;
-  return group==='Needs'?'Needs':group==='Wants'?'Wants':/tax|insurance|emergency/i.test(goal.name||'')?'Needs':'Wants';
+  return goalFundingGroup({...goal,group});
 }
 function goalGroupedTableBodies(entries,render){
   return ['Needs','Wants'].map(group=>{
@@ -80,7 +80,7 @@ function renderClarityPage() {
   const today=toDateInputValue(new Date());
   const container=document.getElementById('goalsContainer');
   container.innerHTML=`<nav class="gc-tabs" aria-label="Goal views"><button data-goal-tab="overview" onclick="switchGoalView('overview')">Overview</button><button data-goal-tab="monthly" onclick="switchGoalView('monthly')">Monthly plan</button><button data-goal-tab="settings" onclick="switchGoalView('settings')">Settings</button></nav>
-  <div data-goal-view="overview"><div id="compactGoalSummary"></div><div id="gcOverall" aria-live="polite"></div><div id="goalInsights"></div><div class="gc-section-head"><div><h2>Your goals</h2><p>Assigned cash + claims and projected funding are shown separately.</p></div><button class="btn-primary" onclick="compactSmartAssign()">Suggest assignments</button></div><div id="compactAssignTotal" class="gc-note"></div><div id="compactGoalRows">${clarityGroupedGoalCards()}</div></div>
+  <div data-goal-view="overview"><div id="compactGoalSummary"></div><div id="gcOverall" aria-live="polite"></div><div id="goalInsights"></div><div class="gc-section-head"><div><h2>Your goals</h2><p>Needs, including their buffers, are funded before Wants. Suggestions redistribute assignments in preview only.</p></div><button class="btn-primary" onclick="compactSmartAssign()">Suggest assignments</button></div><div id="compactAssignTotal" class="gc-note"></div><div id="compactGoalRows">${clarityGroupedGoalCards()}</div></div>
   <div data-goal-view="monthly" hidden><section class="gc-panel"><div class="gc-section-head"><div><h2>Where each month’s money goes</h2><p>Today is a proposed allocation of existing cash. Later months are forecasts.</p></div><label>Show<select id="gcHorizon" onchange="renderClarityMonthly(goalClarityModel)"><option value="12">12 months</option><option value="24">24 months</option><option value="60">Full forecast</option></select></label></div><div id="compactGoalTimeline"></div></section></div>
   <div data-goal-view="settings" hidden><section class="gc-panel"><h2>Funding accounts</h2><p>Only selected savings accounts fund this plan.</p><div class="cg-accounts">${allAccounts.filter(a=>a.type==='Savings').map(a=>`<label><input type="checkbox" value="${escapeHtml(a.name)}" ${goalSavingsAccts.includes(a.name)?'checked':''} onchange="toggleGoalAccount(this)">${escapeHtml(a.name)} <strong>${formatCurrency(savingsBalances[a.name]||0)}</strong></label>`).join('')}</div></section>
   <section class="gc-panel"><h2>Forecast adjustments</h2><p>Expected bonuses and changes to future saving capacity. Pending claims are not automatically included.</p><div id="compactAdjustments"></div></section>
@@ -96,7 +96,7 @@ function renderClarityForecast() {
   document.getElementById('compactGoalSummary').innerHTML=clarityCashHTML(dep);
   const short=rows.filter(r=>r.gap>=.01),unknown=rows.filter(r=>r.unknown);
   document.getElementById('gcOverall').innerHTML=`<div class="gc-status ${cash.free<-.005||short.length?'attention':''}"><b>${cash.free<-.005?'Your assignments exceed available goal funds':short.length?`${short.length} goal${short.length===1?' needs':'s need'} attention`:unknown.length?'Some deadlines need checking':'Your goals are forecast on track'}</b><span>${cash.free<-.005?`Reduce assignments by ${formatCurrency(-cash.free)}.`:short.length?short.map(r=>`${escapeHtml(r.name)}: ${formatCurrency(r.gap)} projected shortfall`).join(' · '):'Based on your current income estimate, budgets and adjustments. Future money is not guaranteed.'}</span></div>`;
-  document.getElementById('compactAssignTotal').textContent=`${formatCurrency(Math.max(0,cash.free))} unassigned (cash + pending claims). Suggested allocations are a preview until you save.`;
+  document.getElementById('compactAssignTotal').textContent=`${formatCurrency(Math.max(0,cash.free))} unassigned (cash + pending claims). Needs first · suggested allocations are a preview until you save.`;
   rows.forEach(r=>{
     const goal=goalsData[r.idx];
     const pill=document.getElementById(`cgPill_${r.idx}`);pill.textContent=cash.free<-.005?'Over-assigned':r.status;pill.classList.toggle('warning',cash.free<-.005||r.gap>=.01||r.unknown);
@@ -174,9 +174,9 @@ function renderClarityMonthly(model) {
     if(ledger.carryOut>.005)html+=line('Uncovered shortfall carried forward',ledger.carryOut,'Not spendable cash; remaining deficit',true);
     html+=`<div class="gc-ledger-row total"><span>${m===0&&unbacked>.005?'Funded portion of split':'Available for this split'}</span><b>${formatCurrency(available)}</b></div>${ledger.carryOut>.005?`<p class="gc-alert">${formatCurrency(ledger.carryOut)} shortfall carries forward.</p>`:''}</div><div class="gc-month-dest"><h4>${m===0?'Proposed assignments':'Planned contributions'}</h4>`;
     model.goalState.forEach((g,i)=>{const n=compactMoney(parts[i]+(m===0?Number(goalsData[i].manualSaved||0):0));if(n>.005)html+=`<div class="gc-ledger-row"><span>${escapeHtml(g.name)}${g.insuranceMilestones?'<small>Includes renewals as their saving windows open</small>':''}</span><b>${formatCurrency(n)}</b></div>`;});
-    html+=`<div class="gc-ledger-row"><span>Unallocated · carried forward</span><b>${formatCurrency(parts.at(-1))}</b></div><div class="gc-ledger-row total"><span>${unbacked>.005?'Total planned (includes unfunded)':'Total'}</span><b>${formatCurrency(compactMoney(allocated+opening+parts.at(-1)))}</b></div></div></div></details>`;
+    html+=`<div class="gc-ledger-row"><span>${ledger.reservedForFutureNeeds>.005?'Reserved for unfinished Needs · carried forward':'Unallocated · carried forward'}</span><b>${formatCurrency(parts.at(-1))}</b></div><div class="gc-ledger-row total"><span>${unbacked>.005?'Total planned (includes unfunded)':'Total'}</span><b>${formatCurrency(compactMoney(allocated+opening+parts.at(-1)))}</b></div></div></div></details>`;
   }
-  document.getElementById('compactGoalTimeline').innerHTML=html+'</div><p class="gc-note">The same forecast powers the goal cards and this monthly split. Cashflow additions first cover any cash shortfall, then follow the selected goal or shared priorities. Unused funds roll into the next month; they are not new income. Only add adjustments for money not already recorded. Amounts are rounded together so displayed totals reconcile. Insurance and annual property tax contributions include renewals in the earliest unpaid payment year and following year only; they do not increase the next-payment target.</p>';
+  document.getElementById('compactGoalTimeline').innerHTML=html+'</div><p class="gc-note">The same forecast powers the goal cards and this monthly split. Cashflow additions first cover cash shortfalls, then Needs before Wants. Future recurring Needs keep separate saving windows; unused funds are held until those windows open. Wants-directed additions join shared funding while Needs are unfinished. Unused funds roll into the next month; they are not new income. Only add adjustments for money not already recorded. Amounts are rounded together so displayed totals reconcile. Insurance and annual property tax contributions include renewals in the earliest unpaid payment year and following year only; they do not increase the next-payment target.</p>';
 }
 renderCompactGoalsPage=renderClarityPage;
 renderGoalsPage=renderClarityPage;

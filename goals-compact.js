@@ -270,7 +270,7 @@ function compactGoalSetupRow(goal, idx) {
       <label>Start<input type="date" value="${escapeHtml(goal.startDate || "")}" onchange="updateCompactGoal(${idx}, 'startDate', this.value)"></label>
       <label>Deadline<input type="date" value="${escapeHtml(goal.endDate || "")}" onchange="updateCompactGoal(${idx}, 'endDate', this.value)"></label>
       <label>Buffer (%)<input type="number" min="0" max="100" value="${goal.goalBuffer || 0}" onchange="updateCompactGoal(${idx}, 'goalBuffer', this.value)"></label>
-      <label><input type="checkbox" ${goal.priority ? "checked" : ""} onchange="updateCompactGoal(${idx}, 'priority', this.checked ? 1 : 0)">Fund before other priorities</label>
+      <label><input type="checkbox" ${goal.priority ? "checked" : ""} onchange="updateCompactGoal(${idx}, 'priority', this.checked ? 1 : 0)">Fund before other priorities in this group</label>
       <label>Notes<input value="${escapeHtml(goal.notes || "")}" onchange="updateCompactGoal(${idx}, 'notes', this.value)"></label>
       <a href="add-transaction.html?goal=${encodeURIComponent(goal.name)}">Record goal expense</a>
       <button class="btn-secondary" onclick="deleteCompactGoal(${idx})">Delete goal</button>
@@ -404,63 +404,13 @@ function updateCompactGoal(idx, field, raw) {
 }
 
 function compactSmartAssign() {
-  let available = Math.max(0, goalAssignableFunds());
-  const today = new Date();
-  const order = getCompactFundingOrder();
   goalsData.forEach(goal => { goal.manualSaved = 0; });
-
-  const goalNeed = idx => {
-    const goal = goalsData[idx];
-    const target = goal.target * (1 + (goal.goalBuffer || 0) / 100);
-    return Math.max(0, target - getSavedViaTransactions(goal.name) - Number(goal.manualSaved || 0));
-  };
-
-  const urgencyWindow = order.filter(idx => {
-    const date = _parseGoalDateValue(goalsData[idx].endDate);
-    if (!date) return false;
-    const months = Math.ceil((date - today) / (1000 * 60 * 60 * 24 * 30));
-    return months <= 1 || isForcePriorityGoal(goalsData[idx]);
-  });
-
-  urgencyWindow.forEach(idx => {
-    if (compactNearlyZero(available)) return;
-    const amount = Math.min(available, goalNeed(idx));
-    if (amount <= 0.005) return;
-    goalsData[idx].manualSaved = compactMoney(goalsData[idx].manualSaved + amount);
-    available = compactMoney(Math.max(0, available - amount));
-  });
-
-  while (available > 0.005) {
-    const candidates = order
-      .map(idx => ({ idx, need: goalNeed(idx), weight: compactSmartAssignWeight(goalsData[idx], today) }))
-      .filter(item => item.need > 0.005 && item.weight > 0);
-    if (!candidates.length) break;
-    const totalWeight = candidates.reduce((sum, item) => sum + item.weight, 0);
-    let usedThisRound = 0;
-    candidates.forEach(item => {
-      if (compactNearlyZero(available)) return;
-      const share = available * (item.weight / totalWeight);
-      const amount = compactMoney(Math.min(item.need, Math.max(0.01, share), available));
-      goalsData[item.idx].manualSaved = compactMoney(goalsData[item.idx].manualSaved + amount);
-      available = compactMoney(Math.max(0, available - amount));
-      usedThisRound += amount;
-    });
-    if (usedThisRound <= 0.005) break;
-  }
-
-  const forced = order.filter(idx => isForcePriorityGoal(goalsData[idx]));
-  forced.forEach(idx => {
-    if (compactNearlyZero(available)) return;
-    const amount = Math.min(available, goalNeed(idx));
-    if (amount <= 0.005) return;
-    goalsData[idx].manualSaved = compactMoney(goalsData[idx].manualSaved + amount);
-    available = compactMoney(Math.max(0, available - amount));
-  });
-
+  const model=withGoalCalculationCache(()=>buildGoalProjectionModel(18,60));
+  // Round down to cents to avoid assigning more than the available pool.
+  goalsData.forEach((goal,i)=>{goal.manualSaved=Math.floor(Math.max(0,model.allocationBaseData[i][0]||0)*100+1e-7)/100;});
   compactNormaliseManualAssignments();
-  compactReconcileSmartAssignCents();
   renderCompactGoalsPage();
-  scheduleGoalsAutoSave(150);
+  updateCompactSaveStatus();
 }
 
 function compactReconcileSmartAssignCents() {
@@ -489,19 +439,7 @@ function compactSmartAssignWeight(goal, today) {
 }
 
 function getCompactFundingOrder() {
-  return goalsData
-    .map((goal, idx) => ({ goal, idx }))
-    .sort((a, b) => {
-      const forced = (isForcePriorityGoal(b.goal) ? 1 : 0) - (isForcePriorityGoal(a.goal) ? 1 : 0);
-      if (forced !== 0) return forced;
-      const aDate = _parseGoalDateValue(a.goal.endDate);
-      const bDate = _parseGoalDateValue(b.goal.endDate);
-      if (aDate && bDate && aDate.getTime() !== bDate.getTime()) return aDate - bDate;
-      if (aDate) return -1;
-      if (bDate) return 1;
-      return goalPriorityValue(a.goal) - goalPriorityValue(b.goal) || a.idx - b.idx;
-    })
-    .map(item => item.idx);
+  return getPrioritizedGoalIndexes();
 }
 
 function compactOverallStatus(rows, free, removable) {
@@ -796,7 +734,7 @@ function renderCompactGoalForecast() {
   const overall = compactOverallStatus(rows, free, removable);
   const overallHtml = `<div class="cg-overall ${overall.tone}"><strong>${escapeHtml(overall.title)}</strong><span>${escapeHtml(overall.detail)}</span></div>`;
   document.getElementById("compactForecastResults").innerHTML = `${overallHtml}<div class="cg-section-intro"><span class="cg-step-label">STEP 4</span><h2>Will each goal be funded?</h2><p>Funded now plus future salary and adjustments.</p></div><div class="cg-table-wrap"><table class="cg-breakdown"><thead><tr><th>Goal / deadline</th><th>Funded now</th><th>Salary forecast</th><th>Adjustments</th></tr></thead><tbody>${rows.map(row => `<tr><th>${escapeHtml(row.name)}<small>${escapeHtml(row.date)} · ${escapeHtml(row.status)}</small></th><td>${formatCurrency(row.now)}</td><td>${formatCurrency(row.base)}</td><td>${formatCurrency(row.adjustments)}</td></tr>`).join("")}</tbody></table></div>`;
-  document.getElementById("compactForecastMethod").innerHTML = `<p><strong>Today:</strong> selected savings − card debt − this month’s protected budget − future salary holds + pending claims = ${formatCurrency(dep.deployable)} free now.</p><p><strong>Future months:</strong> salary − that month’s budget − any overspend/adjustments = goal cash for that month.</p><p><strong>Allocation:</strong> goals use start dates, deadlines, priority, and forced-priority flags. Pending claims and forecasts are estimates until the cash is actually settled.</p>`;
+  document.getElementById("compactForecastMethod").innerHTML = `<p><strong>Today:</strong> selected savings − card debt − this month’s protected budget − future salary holds + pending claims = ${formatCurrency(dep.deployable)} free now.</p><p><strong>Future months:</strong> salary − that month’s budget − any overspend/adjustments = goal cash for that month.</p><p><strong>Allocation:</strong> Needs are funded before Wants; start dates, deadlines and forced priority apply within each group. Pending claims and forecasts are estimates until the cash is actually settled.</p>`;
   const insuranceState=model.goalState.find(s=>s.insuranceMilestones);
   if(insuranceState){const milestones=insuranceState.insuranceMilestones.filter(m=>m.current||m.inRange&&m.gap>=0.01);document.getElementById("compactForecastResults").insertAdjacentHTML('beforeend',`<details class="cg-insurance-checkpoints" open><summary>Insurance funding checkpoints · includes 30-day buffer</summary><div style="overflow-x:auto"><table><thead><tr><th>Ready by</th><th>Premiums</th><th>Projected by then</th><th>Status</th></tr></thead><tbody>${milestones.map(m=>`<tr><td>${escapeHtml(m.fundBy)}</td><td>${formatCurrency(m.amount)}</td><td>${formatCurrency(Math.min(m.amount,m.projected))}</td><td>${m.gap>=0.01?`${formatCurrency(m.gap)} short`:"On track"}</td></tr>`).join('')}</tbody></table></div><p>Upcoming and annual renewal funding is included in the shared forecast. Forecast money is not cash already saved.</p></details>`);}
   renderCompactTimeline(rows, model);

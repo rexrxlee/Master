@@ -337,7 +337,7 @@ function goalAssignableFunds(dep=computeDeployableBalance()) {
 function goalAssignmentFunding(dep=computeDeployableBalance()) {
   let cash=Math.max(0,dep.deployable),claims=Math.max(0,dep.claimReceivableForGoals||0);
   const parts=goalsData.map(()=>({cash:0,claims:0}));
-  const order=typeof getCompactFundingOrder==='function'?getCompactFundingOrder():goalsData.map((_,i)=>i);
+  const order=getPrioritizedGoalIndexes();
   for(const i of order){const assigned=Math.max(0,Number(goalsData[i].manualSaved)||0);
     const fundedCash=Math.min(cash,assigned),fundedClaims=Math.min(claims,assigned-fundedCash);
     parts[i]={cash:fundedCash,claims:fundedClaims,unbacked:Math.max(0,assigned-fundedCash-fundedClaims)};cash-=fundedCash;claims-=fundedClaims;
@@ -898,7 +898,17 @@ function goalOriginalIndex(goal) {
   return Number.isFinite(goal?.originalIdx) ? goal.originalIdx : (Number.isFinite(goal?.idx) ? goal.idx : 0);
 }
 
+// Funding group is a hard tier, not a display label. Explicit stored group
+// wins; legacy goals use the same classification as the Goals UI.
+function goalFundingGroup(goal) {
+  if (goal?.group === "Needs" || goal?.group === "Wants") return goal.group;
+  return goal?.insuranceManaged || goal?.propertyTaxManaged || goal?.taxManaged ||
+    /tax|insurance|emergency/i.test(goal?.name || "") ? "Needs" : "Wants";
+}
+
 function compareGoalPriorityOrder(a, b) {
+  const groupDiff = Number(goalFundingGroup(a) === "Wants") - Number(goalFundingGroup(b) === "Wants");
+  if (groupDiff) return groupDiff;
   const forcedDiff = (isForcePriorityGoal(b) ? 1 : 0) - (isForcePriorityGoal(a) ? 1 : 0);
   if (forcedDiff !== 0) return forcedDiff;
 
@@ -1546,10 +1556,14 @@ function smartAssign() {
     });
   };
 
-  assignToTarget(forcedIndexes, g => g.target);
-  assignToTarget(forcedIndexes, g => g.target * (1 + (g.goalBuffer || 0) / 100));
-  assignToTarget(normalIndexes, g => g.target);
-  assignToTarget(normalIndexes, g => g.target * (1 + (g.goalBuffer || 0) / 100));
+  for (const group of ["Needs", "Wants"]) {
+    const forced=forcedIndexes.filter(i=>goalFundingGroup(goalsData[i])===group);
+    const normal=normalIndexes.filter(i=>goalFundingGroup(goalsData[i])===group);
+    assignToTarget(forced, g => g.target);
+    assignToTarget(forced, g => g.target * (1 + (g.goalBuffer || 0) / 100));
+    assignToTarget(normal, g => g.target);
+    assignToTarget(normal, g => g.target * (1 + (g.goalBuffer || 0) / 100));
+  }
 
   // Update all input fields
   goalsData.forEach((g, idx) => {
@@ -2184,7 +2198,7 @@ function buildGoalProjectionModel(minMonths = 18, maxMonths = 48) {
     entries.forEach((stage,i)=>{
       const assigned=Math.min(saved,stage.amount);saved=Math.max(0,saved-assigned);
       const idx=expanded.length;mapping[gi].push(idx);stageByIndex.set(idx,stage);
-      expanded.push({...g,name:'\u001frecurring:'+gi+':'+i,recurringParent:g.name,recurringCutoffMo:cutoffMo,insuranceManaged:false,target:stage.amount,manualSaved:assigned,monthlyAlloc:0,goalBuffer:0,startDate:stage.start,endDate:stage.fundBy});
+      expanded.push({...g,group:goalFundingGroup(g),name:'\u001frecurring:'+gi+':'+i,recurringParent:g.name,recurringCutoffMo:cutoffMo,insuranceManaged:false,target:stage.amount,manualSaved:assigned,monthlyAlloc:0,goalBuffer:0,startDate:stage.start,endDate:stage.fundBy});
     });
     if(saved>0)expanded[mapping[gi][0]].manualSaved+=saved;
   });
@@ -2275,6 +2289,7 @@ function buildSingleDeadlineGoalProjectionModel(minMonths = 18, maxMonths = 48) 
       recurringParent: g.recurringParent,
       recurringCutoffMo: g.recurringCutoffMo,
       name: g.name,
+      group: goalFundingGroup(g),
       color: g.color || "#4caf50",
       urgency: g.urgency || "Medium",
       priority: Number(g.priority || 0) || 0,
@@ -2433,6 +2448,9 @@ function buildSingleDeadlineGoalProjectionModel(minMonths = 18, maxMonths = 48) 
       : gs.effectiveTarget;
   }
 
+  const needIncomplete = () => goalState.some(gs =>
+    gs.group === "Needs" && gs.saved < gs.effectiveTarget - 0.005);
+
   for (let m = 0; m < MONTHS; m++) {
     const isForecastMonth = m >= forecastStartMonth;
     const forecastMonthDate = new Date(today.getFullYear(), today.getMonth() + m, 1);
@@ -2489,6 +2507,11 @@ function buildSingleDeadlineGoalProjectionModel(minMonths = 18, maxMonths = 48) 
     for(const [parent,series] of recurringBoost){
       let directed=series[m];
       const paid=Math.min(directed,deficitCarry);directed-=paid;deficitCarry-=paid;
+      const deferredWant = needIncomplete() && goalState.some(gs=>gs.recurringParent===parent&&gs.group==="Wants");
+      if(deferredWant){
+        adjustmentRows[m].filter(row=>row.destination===parent&&row.amount>0).forEach(row=>{row.destination=parent+" → shared funds (Needs first)";});
+        cashflowPool+=directed;continue;
+      }
       goalItems().filter(({gs})=>gs.recurringParent===parent&&m>=gs.startMo).sort(compareProjection).forEach(({gs,gi})=>{
         const used=allocateToGoal(gs,gi,m,directed,"cashflow",gs.baseTarget);
         directed-=used;monthPoolUsed[gi]+=used;
@@ -2499,7 +2522,11 @@ function buildSingleDeadlineGoalProjectionModel(minMonths = 18, maxMonths = 48) 
     goalState.forEach((gs, gi) => {
       let boost = goalBoost[gs.name][m] || 0;
       const paid = Math.min(boost, deficitCarry); boost -= paid; deficitCarry -= paid;
-      const used = m >= gs.startMo && !isForecastSatisfied(gs,m)
+      const deferredWant = gs.group === "Wants" && needIncomplete();
+      if (deferredWant && boost > 0) {
+        adjustmentRows[m].filter(row=>row.destination===gs.name&&row.amount>0).forEach(row=>{row.destination=gs.name+" → shared funds (Needs first)";});
+      }
+      const used = !deferredWant && m >= gs.startMo && !isForecastSatisfied(gs,m)
         ? allocateToGoal(gs, gi, m, boost, "cashflow", targetCapForMonth(gs,m)) : 0;
       monthPoolUsed[gi] += used;
       cashflowPool += boost - used;
@@ -2558,29 +2585,36 @@ function buildSingleDeadlineGoalProjectionModel(minMonths = 18, maxMonths = 48) 
       }
     };
 
-    allocatePhase(activeForcedTargetItems(m), gs => gs.effectiveTarget, { required:false, monthly:false, spillover:true });
-    allocatePhase(activeBaseItems(m), gs => gs.effectiveTarget, { spillover:false, monthlyContribution:false });
-    allocatePhase(activeDeadlineBufferItems(m), gs => gs.effectiveTarget, { monthly:false, spillover:true });
-    allocatePhase(activeBaseItems(m), gs => gs.effectiveTarget, { required:false, requiredContribution:false, monthlyContribution:true, spillover:false });
-    allocatePhase(activeBaseItems(m), gs => gs.effectiveTarget, { required:false, monthly:false, spillover:true });
-    allocatePhase(activeOpenBufferItems(m), gs => gs.effectiveTarget, { required:false, monthly:false, spillover:true });
+    // Finish the entire Needs tier before any Wants phase. Sorting alone
+    // is insufficient: a Want's required/monthly contribution would otherwise
+    // run before the Needs spillover phase. Future ordinary Needs may be
+    // prefunded. Future recurring Needs retain their separate saving windows;
+    // any unused cash is carried until those checkpoints can be funded.
+    const allocateGroup = group => {
+      const inGroup = items => items.filter(({gs}) => gs.group === group);
+      allocatePhase(inGroup(activeForcedTargetItems(m)), gs => gs.effectiveTarget, { required:false, monthly:false, spillover:true });
+      allocatePhase(inGroup(activeBaseItems(m)), gs => gs.effectiveTarget, { spillover:false, monthlyContribution:false });
+      allocatePhase(inGroup(activeDeadlineBufferItems(m)), gs => gs.effectiveTarget, { monthly:false, spillover:true });
+      allocatePhase(inGroup(activeBaseItems(m)), gs => gs.effectiveTarget, { required:false, requiredContribution:false, monthlyContribution:true, spillover:false });
+      allocatePhase(inGroup(activeBaseItems(m)), gs => gs.effectiveTarget, { required:false, monthly:false, spillover:true });
+      allocatePhase(inGroup(activeOpenBufferItems(m)), gs => gs.effectiveTarget, { required:false, monthly:false, spillover:true });
 
-    // If this month's cash is still left after filling every currently-active
-    // goal, roll it immediately into the next unfinished goal(s), even when
-    // their configured start month is later. This keeps a windfall (e.g. AWS)
-    // visible in the month it arrives instead of making the surplus disappear
-    // until a later month.
-    if (basePool + cashflowPool > 0) {
-      const futureGoals = goalItems()
-        .filter(({ gs }) => gs.saved < gs.baseTarget && (!gs.recurringParent || m >= gs.startMo))
-        .sort(compareProjection);
-      futureGoals.forEach(({ gs, gi }) => {
-        const availablePool = basePool + cashflowPool;
-        if (availablePool <= 0) return;
-        const used = allocateFromForecastPool(gs, gi, availablePool, gs.baseTarget);
-        monthPoolUsed[gi] += used;
-      });
-    }
+      if (basePool + cashflowPool > 0) {
+        const futureGoals = inGroup(goalItems())
+          .filter(({ gs }) => gs.saved < (group==="Needs" ? gs.effectiveTarget : gs.baseTarget) &&
+            (!gs.recurringParent || m >= gs.startMo)).sort(compareProjection);
+        futureGoals.forEach(({ gs, gi }) => {
+          const availablePool = basePool + cashflowPool;
+          if (availablePool <= 0) return;
+          const used = allocateFromForecastPool(gs, gi, availablePool, group==="Needs" ? gs.effectiveTarget : gs.baseTarget);
+          monthPoolUsed[gi] += used;
+        });
+      }
+    };
+    allocateGroup("Needs");
+    if (!needIncomplete()) allocateGroup("Wants");
+    ledger.wantsDeferredForNeeds = needIncomplete();
+    ledger.reservedForFutureNeeds = ledger.wantsDeferredForNeeds ? Math.max(0,basePool+cashflowPool) : 0;
 
     ledger.carryOut = deficitCarry;
     ledger.allocated = allocationData.reduce((sum,row) => sum + row[m],0);
