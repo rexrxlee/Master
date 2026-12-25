@@ -123,6 +123,55 @@ const CashRules = (() => {
     });
     return {before:before/100,shortfall:Math.max(0,-before)/100,afterBudget:Math.max(0,before)/100,buckets,bucketTotal:(Math.max(0,before)-remaining)/100,cash:remaining/100};
   }
+  // A negative scheduled adjustment is a commitment, not free cash. Reserve
+  // it against the current month and each received salary bucket only. Future
+  // unreceived income/bonuses and unfunded costs remain in the forecast.
+  function adjustmentMonth(value){
+    const v=String(value??'').trim(),iso=v.match(/^(\d{4})-(\d{2})(?:-\d{2})?$/);
+    if(iso)return iso[1]+'-'+iso[2];
+    const words=v.match(/^([A-Za-z]+)\s+(\d{4})$/);
+    const names=['january','february','march','april','may','june','july','august','september','october','november','december'];
+    const index=words?names.indexOf(words[1].toLowerCase()):-1;
+    return index<0?'':words[2]+'-'+String(index+1).padStart(2,'0');
+  }
+  function adjustmentKind(item){
+    const raw=key(item?.kind||item?.type||item?.direction);
+    return ['reduce','reduction','expense','decrease'].includes(raw)||Number(item?.amount||0)<0?'reduce':'boost';
+  }
+  function adjustmentFrequency(item){
+    const raw=key(item?.frequency||item?.recurrence||item?.repeat);
+    return ['once','one-time','one time','single'].includes(raw)?'once':['yearly','annual','annually','year'].includes(raw)?'yearly':'monthly';
+  }
+  function adjustmentRows(value){
+    try{const result=typeof value==='string'?JSON.parse(value):value;return Array.isArray(result)?result:[];}catch{return [];}
+  }
+  function adjustmentActive(item,month){
+    const from=adjustmentMonth(item?.fromMonth),to=adjustmentMonth(item?.toMonth),frequency=adjustmentFrequency(item);
+    if(!from||month<from)return false;
+    if(frequency==='once')return month===from;
+    if(to&&month>to)return false;
+    return frequency!=='yearly'||month.slice(5)===from.slice(5);
+  }
+  function cashflowProtection(currentCash,claims,buckets,adjustments,today=new Date()){
+    const current=budgetMonth(today);
+    const sources=[{monthKey:current,cash:Math.max(0,cents(currentCash)),claims:Math.max(0,cents(claims))},
+      ...(buckets||[]).filter(b=>b.monthKey>current).map(b=>({monthKey:b.monthKey,cash:Math.max(0,cents(b.goalBucket)),claims:0}))];
+    const rows=[],months=[];
+    for(const source of sources){
+      let cash=source.cash,conditional=source.claims,reserved=0;
+      for(const item of adjustmentRows(adjustments)){
+        if(adjustmentKind(item)!=='reduce'||!adjustmentActive(item,source.monthKey))continue;
+        const required=Math.abs(cents(item?.amount)),cashUsed=Math.min(cash,required),claimUsed=Math.min(conditional,required-cashUsed);
+        cash-=cashUsed;conditional-=claimUsed;reserved+=cashUsed+claimUsed;
+        if(required)rows.push({monthKey:source.monthKey,label:String(item?.label||'Cashflow reduction'),reserved:(cashUsed+claimUsed)/100,cash:cashUsed/100,claims:claimUsed/100,unfunded:(required-cashUsed-claimUsed)/100});
+      }
+      months.push({monthKey:source.monthKey,reserved:reserved/100,cashAvailable:cash/100,claimsAvailable:conditional/100});
+    }
+    const total=rows.reduce((s,r)=>s+cents(r.reserved),0)/100;
+    const cashReserved=rows.reduce((s,r)=>s+cents(r.cash),0)/100;
+    const planning=months.reduce((s,r)=>s+cents(r.cashAvailable)+cents(r.claimsAvailable),0)/100;
+    return {total,cashReserved,planning,rows,months,unfunded:rows.reduce((s,r)=>s+cents(r.unfunded),0)/100};
+  }
   function isSalary(row){return key(row["Main Category"])==="income"&&(key(row["Sub Category"])==="salary"||(!key(row["Sub Category"])&&key(row.Transaction)==="salary"));}
-  return {activeBudget,isSalary,fundingAccounts,futureSpending,futureBudget,futureSalaryHold,cashPosition,budgetMonth,budgetAmount,planningTotal,cents,cardDebt,protectsBill,billReserve,monthlyReserve,pendingClaims};
+  return {adjustmentRows,adjustmentMonth,adjustmentKind,adjustmentFrequency,cashflowProtection,activeBudget,isSalary,fundingAccounts,futureSpending,futureBudget,futureSalaryHold,cashPosition,budgetMonth,budgetAmount,planningTotal,cents,cardDebt,protectsBill,billReserve,monthlyReserve,pendingClaims};
 })();

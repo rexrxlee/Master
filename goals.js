@@ -72,10 +72,10 @@ window.calculateFinancePlanFromWorkbook = async function(workbook) {
     const emergencyGoal=goalsData.find(goal=>accountKey(goal.name)==="emergency fund");
     const emergencyTarget=emergencyGoal?emergencyGoal.target*(1+(Number(emergencyGoal.goalBuffer)||0)/100):null;
     const emergencySaved=emergencyGoal?Math.min(emergencyTarget,Math.max(0,Number(emergencyGoal.manualSaved)||0)+Math.max(0,getSavedViaTransactions(emergencyGoal.name))):0;
-    const model=buildGoalProjectionModel(18,60),next=model.monthLedger[1];
+    const model=buildGoalProjectionModel(18,60),next=model.monthLedger[1],reconciliation=goalFundingReconciliation(position);
     return {
-      freeCash:position.deployable,earlySavings:position.futureSalaryGoalBucketTotal, currentMonthCash:position.currentMonthCash,goalFunds:goalAssignableFunds(position),
-      assigned:goalsData.reduce((sum,g)=>sum+Math.max(0,Number(g.manualSaved)||0),0),
+      freeCash:(CashRules.cents(position.deployable)-CashRules.cents(reconciliation.protection.cashReserved))/100,cashBeforeCashflow:position.deployable,earlySavings:position.futureSalaryGoalBucketTotal, currentMonthCash:position.currentMonthCash,goalFunds:goalAssignableFunds(position),
+      assigned:reconciliation.assigned,cashflowReserved:reconciliation.protection.total,assignableGoalFunds:reconciliation.assignable,unassignedGoalFunds:reconciliation.free,
       monthlySpend:position.budgetPosition.total.allocated,
       nextSalary:next.salary,nextSalaryRecorded:next.recordedSalary>0,nextBudget:next.budget,
       nextAdjustment:next.adjustment,nextAvailable:next.available,nextDeficit:next.carryOut,
@@ -333,6 +333,17 @@ function getCreditCardTransferOwedImpact(row) {
 // Assignable plan funds include pending reimbursements; spendable cash does not.
 function goalAssignableFunds(dep=computeDeployableBalance()) {
   return CashRules.planningTotal(dep.deployable,dep.claimReceivableForGoals||0);
+}
+// Reconciliation only: the forecast already deducts these costs month by month.
+function goalCashflowProtection(dep=computeDeployableBalance()) {
+  return CashRules.cashflowProtection(dep.currentMonthCash??dep.deployable,dep.claimReceivableForGoals||0,dep.futureSalaryGoalBuckets||[],incomeBoosts);
+}
+function goalFundingReconciliation(dep=computeDeployableBalance()) {
+  const protection=goalCashflowProtection(dep);
+  const assigned=goalsData.reduce((sum,g)=>sum+Math.max(0,CashRules.cents(g.manualSaved)),0)/100;
+  const gross=goalAssignableFunds(dep);
+  const assignable=(CashRules.cents(gross)-CashRules.cents(protection.total))/100;
+  return {gross,assignable,assigned,free:(CashRules.cents(assignable)-CashRules.cents(assigned))/100,protection};
 }
 // Assignments remain a single synchronized workbook amount. Derive the month
 // attribution deterministically from received funds, without writing extra metadata.
@@ -1698,25 +1709,7 @@ function renderIncomeBoostsPanel(container) {
   _redrawBoostsPanel(panel);
   container.appendChild(panel);
 }
-function _normaliseBoostMonth(value) {
-  if (!value) return "";
-  const s = String(value).trim();
-
-  const isoMonth = s.match(/^(\d{4})-(\d{2})$/);
-  if (isoMonth) return `${isoMonth[1]}-${isoMonth[2]}`;
-
-  const isoDate = s.match(/^(\d{4})-(\d{2})-\d{2}$/);
-  if (isoDate) return `${isoDate[1]}-${isoDate[2]}`;
-
-  const wordMonth = s.match(/^([A-Za-z]+)\s+(\d{4})$/);
-  if (wordMonth) {
-    const months = ["january","february","march","april","may","june","july","august","september","october","november","december"];
-    const idx = months.indexOf(wordMonth[1].toLowerCase());
-    if (idx >= 0) return `${wordMonth[2]}-${String(idx + 1).padStart(2, "0")}`;
-  }
-
-  return "";
-}
+function _normaliseBoostMonth(value) { return CashRules.adjustmentMonth(value); }
 
 function _monthToDateValue(monthValue) {
   const m = _normaliseBoostMonth(monthValue);
@@ -1732,19 +1725,8 @@ function _dateValueToMonth(dateValue) {
   return _normaliseBoostMonth(dateValue);
 }
 
-function _normaliseBoostKind(item) {
-  const raw = String(item?.kind || item?.type || item?.direction || "").toLowerCase();
-  if (raw === "reduce" || raw === "reduction" || raw === "expense" || raw === "decrease") return "reduce";
-  if (Number(item?.amount || 0) < 0) return "reduce";
-  return "boost";
-}
-
-function _normaliseBoostFrequency(item) {
-  const raw = String(item?.frequency || item?.recurrence || item?.repeat || "").toLowerCase();
-  if (raw === "once" || raw === "one-time" || raw === "one time" || raw === "single") return "once";
-  if (raw === "yearly" || raw === "annual" || raw === "annually" || raw === "year") return "yearly";
-  return "monthly";
-}
+function _normaliseBoostKind(item) { return CashRules.adjustmentKind(item); }
+function _normaliseBoostFrequency(item) { return CashRules.adjustmentFrequency(item); }
 
 function _normaliseIncomeBoosts(list, dropEmpty=false) {
   return (Array.isArray(list) ? list : [])

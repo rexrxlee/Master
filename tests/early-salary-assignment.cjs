@@ -40,6 +40,9 @@ for(const l of c.model.monthLedger){near(l.available,l.allocated+l.unallocated);
 const html=run('clarityCashHTML(computeDeployableBalance())');
 assert.match(html,/Jan 2027 savings received early/);assert.match(html,/Feb 2027 savings received early/);assert.doesNotMatch(html,/Future salary savings protected/);
 assert.equal(run('goalsData[1].manualSaved'),2250,'Forecast and reconciliation never write saved assignment');
+assert.equal(run('goalFundingReconciliation().free'),0);
+assert.equal(run('goalFundingReconciliation().protection.total'),250);
+assert.equal(c.model.monthLedger[1].available,750,'Display reserves never subtract a second time');
 const scenario=run('goalSpendScenario(300)');
 assert.equal(scenario.model.monthLedger[1].base,1000,'Spending scenario rebuckets remaining cash rather than counting early salary twice');
 // Simulate rollover with the December bill and expense fully paid. No new January deposit.

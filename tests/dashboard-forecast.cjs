@@ -9,10 +9,11 @@ function ctx(files){const elements=new Map();const element=id=>{if(!elements.has
  const forecast=await g.calculateFinancePlanFromWorkbook({Sheets:{'Budget Setup':{AD2:{v:'Bank'}},Transactions:{}}});
  assert.equal(forecast.nextSalary,2000);assert.equal(forecast.nextSalaryRecorded,true);
  assert.equal(forecast.nextBudget,1000);assert.equal(forecast.nextAdjustment,-200);assert.equal(forecast.nextAvailable,800,'Next month cash flow is calculated by the shared ledger');
+ assert.equal(forecast.cashflowReserved,200);assert.equal(forecast.assignableGoalFunds,2300);assert.equal(forecast.unassignedGoalFunds,1300);assert.equal(forecast.freeCash,2300);
  assert.equal(forecast.emergencySaved,1000);assert.equal(forecast.assigned,1000);
  const {c:d,element}=ctx(['cash-rules.js','business.js','dashboard.js']);d.fixture=forecast;
  vm.runInContext(`financeForecast=fixture;financePlanGoalCash=fixture.freeCash;financePlanMonthlyBudget=fixture.monthlySpend;financePlanEmergencyTarget=fixture.emergencyTarget;financePlanEmergencyDeadline=fixture.emergencyDeadline;renderPlanMilestones=()=>{};renderPlanGoalsTable=()=>{};renderPlanPriorityList=()=>{};renderCpfGuidance=()=>{};renderFinanceManagementPlan();`,d);
- assert.match(element('planTakeHome').textContent,/2,000/);assert.match(element('planMonthlySurplus').textContent,/800/);assert.match(element('planEmergencyNote').textContent,/9,000/);
+ assert.match(element('planAssignedNote').textContent,/200.00 reserved/);assert.match(element('planTakeHome').textContent,/2,000/);assert.match(element('planMonthlySurplus').textContent,/800/);assert.match(element('planEmergencyNote').textContent,/9,000/);
  assert.equal(element('planTaxSaving').textContent,'Enter gross salary');
  element('planGrossSalaryInput').value='4000';element('planInvestmentInput').value='100';
  vm.runInContext('renderFinanceManagementPlan(false)',d);
