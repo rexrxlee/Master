@@ -123,7 +123,7 @@ function compactGoalUsableBreakdown(dep) {
   return `
     <section class="cg-usable-now cg-money-flow" aria-label="Goal money flow"><div class="cg-section-intro"><span class="cg-step-label">STEP 1</span><h2>What can I use today?</h2><p>Start with your real balances, then protect money that is already spoken for.</p></div>
       <div class="cg-flow-header">
-        <div><span class="cg-eyebrow">RIGHT NOW</span><h2>${formatCurrency(dep.deployable)} available for ${currentMonthLabel} goals</h2><p>Future salary surplus stays in its own month bucket, even if the money is already in the account.</p></div>
+        <div><span class="cg-eyebrow">RIGHT NOW</span><h2>${formatCurrency(dep.deployable)} received cash available for goals</h2><p>Early salary savings are assignable now, but stay in their salary month for the forecast.</p></div>
         <button type="button" class="btn-secondary btn-sm" onclick="pullGoalBudgetFromExcel()">Refresh Budget</button>
       </div>
 
@@ -135,19 +135,17 @@ function compactGoalUsableBreakdown(dep) {
         <div><small>3 · Keep for this month</small><strong>${formatCurrency(dep.remainingBudget)}</strong></div>
         <span>−</span>
         <div><small>4 · Next-month budget protected</small><strong>${formatCurrency(dep.futureSalaryHold)}</strong></div>
-        <span>−</span>
-        <div><small>5 · Future-month goal savings protected</small><strong>${formatCurrency(dep.futureSalaryGoalBucketTotal || 0)}</strong></div>
         <span>+</span>
         <div><small>6 · Claims coming back</small><strong>${formatCurrency(dep.claimReceivableForGoals)}</strong></div>
         <span>=</span>
-        <div class="cg-flow-result"><small>Free for this month</small><strong>${formatCurrency(dep.deployable)}</strong></div>
+        <div class="cg-flow-result"><small>Total goal funds</small><strong>${formatCurrency(goalAssignableFunds(dep))}</strong></div>
       </div>
 
       <details class="cg-flow-explain">
         <summary>What is being protected?</summary>
         <div class="cg-flow-explain-grid">
           <div><b>This month · ${formatCurrency(dep.remainingBudget)}</b><p>${currentDetail}.</p><p>Money you already spent is <b>not deducted again</b>; it is already reflected in your bank/card balances.</p></div>
-          <div><b>Future salary · ${formatCurrency((dep.futureSalaryHold || 0) + (dep.futureSalaryGoalBucketTotal || 0))}</b><p>If next month's salary arrives early, the budget stays protected and the surplus stays tagged to that month. It is not assignable to this month.</p></div>
+          <div><b>Future salary · ${formatCurrency((dep.futureSalaryHold || 0) + (dep.futureSalaryGoalBucketTotal || 0))}</b><p>If next month's salary arrives early, the budget stays protected and the surplus stays tagged to that month. It can be assigned today for its salary month.</p></div>
         </div>
       </details>
 
@@ -405,9 +403,9 @@ function updateCompactGoal(idx, field, raw) {
 
 function compactSmartAssign() {
   goalsData.forEach(goal => { goal.manualSaved = 0; });
-  const model=withGoalCalculationCache(()=>buildGoalProjectionModel(18,60));
+  const model=withGoalCalculationCache(()=>buildGoalProjectionModel(18,60,true));
   // Round down to cents to avoid assigning more than the available pool.
-  goalsData.forEach((goal,i)=>{goal.manualSaved=Math.floor(Math.max(0,model.allocationBaseData[i][0]||0)*100+1e-7)/100;});
+  goalsData.forEach((goal,i)=>{goal.manualSaved=Math.floor(Math.max(0,model.allocationBaseData[i].slice(0,model.lastReceivedMonth+1).reduce((sum,n)=>sum+n,0))*100+1e-7)/100;});
   compactNormaliseManualAssignments();
   renderCompactGoalsPage();
   updateCompactSaveStatus();

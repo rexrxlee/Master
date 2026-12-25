@@ -74,7 +74,7 @@ window.calculateFinancePlanFromWorkbook = async function(workbook) {
     const emergencySaved=emergencyGoal?Math.min(emergencyTarget,Math.max(0,Number(emergencyGoal.manualSaved)||0)+Math.max(0,getSavedViaTransactions(emergencyGoal.name))):0;
     const model=buildGoalProjectionModel(18,60),next=model.monthLedger[1];
     return {
-      freeCash:position.deployable,goalFunds:goalAssignableFunds(position),
+      freeCash:position.deployable,earlySavings:position.futureSalaryGoalBucketTotal, currentMonthCash:position.currentMonthCash,goalFunds:goalAssignableFunds(position),
       assigned:goalsData.reduce((sum,g)=>sum+Math.max(0,Number(g.manualSaved)||0),0),
       monthlySpend:position.budgetPosition.total.allocated,
       nextSalary:next.salary,nextSalaryRecorded:next.recordedSalary>0,nextBudget:next.budget,
@@ -334,13 +334,46 @@ function getCreditCardTransferOwedImpact(row) {
 function goalAssignableFunds(dep=computeDeployableBalance()) {
   return CashRules.planningTotal(dep.deployable,dep.claimReceivableForGoals||0);
 }
+// Assignments remain a single synchronized workbook amount. Derive the month
+// attribution deterministically from received funds, without writing extra metadata.
 function goalAssignmentFunding(dep=computeDeployableBalance()) {
-  let cash=Math.max(0,dep.deployable),claims=Math.max(0,dep.claimReceivableForGoals||0);
-  const parts=goalsData.map(()=>({cash:0,claims:0}));
+  const buckets=(dep.futureSalaryGoalBuckets||[]).map(b=>({monthKey:b.monthKey,left:Math.max(0,CashRules.cents(b.goalBucket))})).sort((a,b)=>a.monthKey.localeCompare(b.monthKey));
+  let cash=Math.max(0,CashRules.cents(dep.currentMonthCash??dep.deployable)),claims=Math.max(0,CashRules.cents(dep.claimReceivableForGoals));
+  const parts=goalsData.map(()=>({cash:0,claims:0,unbacked:0,early:0,months:{}}));
+  const today=new Date(), offset=key=>{const [y,m]=String(key).split('-').map(Number);return (y-today.getFullYear())*12+m-1-today.getMonth();};
+  const horizon=Math.max(0,...buckets.map(b=>offset(b.monthKey)))+1;
+  const reductions=Array(horizon).fill(0);
+  for(const boost of incomeBoosts){
+    const amount=_boostSignedAmount(boost);
+    if(amount<0)_forEachBoostActiveMonth(boost,horizon,offset,m=>{reductions[m]-=CashRules.cents(amount);});
+  }
+  for(const bucket of buckets){
+    const m=offset(bucket.monthKey);
+    const insurance=goalsInsuranceState?.linkedName?CashRules.cents(insuranceReserveForMonth(new Date(today.getFullYear(),today.getMonth()+m,1))):0;
+    bucket.safe=Math.max(0,bucket.left-(reductions[m]||0)-insurance);
+  }
   const order=getPrioritizedGoalIndexes();
-  for(const i of order){const assigned=Math.max(0,Number(goalsData[i].manualSaved)||0);
-    const fundedCash=Math.min(cash,assigned),fundedClaims=Math.min(claims,assigned-fundedCash);
-    parts[i]={cash:fundedCash,claims:fundedClaims,unbacked:Math.max(0,assigned-fundedCash-fundedClaims)};cash-=fundedCash;claims-=fundedClaims;
+  const remaining=goalsData.map(g=>Math.max(0,CashRules.cents(g.manualSaved)));
+  const useBucket=(i,bucket,limit)=>{
+    const used=Math.min(remaining[i],bucket.left,limit);
+    if(!used)return;
+    bucket.left-=used;remaining[i]-=used;
+    const part=parts[i];part.months[bucket.monthKey]=(part.months[bucket.monthKey]||0)+used/100;part.early+=used/100;part.cash+=used/100;
+    bucket.safe=Math.max(0,bucket.safe-used);
+  };
+  // Assign current-month funding first, then each early month net of known
+  // reductions. Never use an estimated positive adjustment as received cash.
+  for(const i of order){
+    const current=Math.min(cash,remaining[i]);cash-=current;remaining[i]-=current;
+    const claim=Math.min(claims,remaining[i]);claims-=claim;remaining[i]-=claim;
+    parts[i].cash=current/100;parts[i].claims=claim/100;
+    for(const bucket of buckets)useBucket(i,bucket,bucket.safe);
+  }
+  // Existing manual allocations can exceed safe advance capacity. Retain the
+  // earmark in its month; the forecast explicitly reports the unfunded part.
+  for(const i of order){
+    for(const bucket of buckets)useBucket(i,bucket,bucket.left);
+    parts[i].unbacked=remaining[i]/100;
   }
   return parts;
 }
@@ -567,7 +600,7 @@ function calculateDeployableBalance() {
     rawSavings += savingsBalances[name] || 0;
   });
 
-  // Pending reimbursements are informational until received, never assignable cash.
+  // Pending reimbursements can be earmarked conditionally, never treated as received cash.
   const ccAccounts = getCreditCardAccountsInData(allTxForGoals);
   const ccClaimReceivable = computePendingClaimReceivableForAccounts(allTxForGoals, ccAccounts);
   const savingsClaimReceivable = computePendingClaimReceivableForAccounts(allTxForGoals, goalSavingsAccts);
@@ -588,7 +621,7 @@ function calculateDeployableBalance() {
   const remainingBudgetReserve = unpaidGoalBills + remainingMonthlyExpenseBudget;
 
   // Step 4: future-dated salary is already in account balances, but should
-  // not be treated as goal money until that month arrives.
+  // protect only its budget; savings are assignable now, timed to their salary month.
   const futureSalaryHold = computeFutureSalaryHold();
   const position = CashRules.cashPosition(rawSavings,ccOwed,unpaidGoalBills,remainingMonthlyExpenseBudget,futureSalaryHold);
   const deployableBeforeFloor = position.before;
@@ -596,7 +629,7 @@ function calculateDeployableBalance() {
   const deployableAfterFutureBudget = position.afterBudget;
   const futureSalaryGoalBuckets = position.buckets;
   const futureSalaryGoalBucketTotal = position.bucketTotal;
-  const deployable = position.cash;
+  const deployable = position.afterBudget;
 
   return {
     rawSavings,
@@ -620,6 +653,7 @@ function calculateDeployableBalance() {
     futureSalaryGoalBucketTotal,
     futureSalaryTotal: futureSalaryHold.futureSalary,
     deployableAfterFutureBudget,
+    currentMonthCash: position.cash,
     budgetPosition,
     deployableBeforeFloor,
     currentCashShortfall,
@@ -864,7 +898,7 @@ function computeGoalClaimRisk(dep, totalAssigned) {
   const pendingClaims = Math.max(0, dep.claimReceivableForGoals || 0);
   const cashOnlyDeployable = dep.deployable;
   const cashOnlyUnassigned = cashOnlyDeployable - totalAssigned;
-  const assignedFromPendingClaims = 0;
+  const assignedFromPendingClaims = goalAssignmentFunding(dep).reduce((sum,p)=>sum+p.claims,0);
 
   return {
     pendingClaims,
@@ -935,24 +969,7 @@ function getPrioritizedGoalIndexes() {
 }
 
 function computeGoalPendingClaimExposure(dep) {
-  const pendingClaims = Math.max(0, dep.claimReceivableForGoals || 0);
-  let cashPool = Math.max(0, dep.deployable);
-  let pendingPool = 0;
-  const exposure = goalsData.map(() => 0);
-
-  getPrioritizedGoalIndexes().forEach(idx => {
-    const assigned = Math.max(0, goalsData[idx]?.manualSaved || 0);
-    if (assigned <= 0) return;
-
-    const cashUsed = Math.min(cashPool, assigned);
-    cashPool -= cashUsed;
-    const uncovered = assigned - cashUsed;
-    const pendingUsed = Math.min(pendingPool, uncovered);
-    exposure[idx] = pendingUsed;
-    pendingPool -= pendingUsed;
-  });
-
-  return exposure;
+  return goalAssignmentFunding(dep).map(p=>p.claims);
 }
 
 function buildAllocStatusTags(remaining, isFullyFunded, pendingExposure, baseRemaining=remaining) {
@@ -2160,9 +2177,9 @@ function renderPlannedSavingsSchedule(monthCount = 12) {
 // Recurring bills share the same allocator, with two payment calendar years
 // starting at the earliest unpaid payment year. Paying the last bill in that
 // year advances the window; the passage of time alone does not.
-function buildGoalProjectionModel(minMonths = 18, maxMonths = 48) {
+function buildGoalProjectionModel(minMonths = 18, maxMonths = 48, receivedOnly = false) {
   const original=goalsData;
-  if(!original.some(g=>g.insuranceManaged&&goalsInsuranceState?.linkedName||g.propertyTaxAnnual&&g.endDate&&g.target>0))return buildSingleDeadlineGoalProjectionModel(minMonths,maxMonths);
+  if(!original.some(g=>g.insuranceManaged&&goalsInsuranceState?.linkedName||g.propertyTaxAnnual&&g.endDate&&g.target>0))return buildSingleDeadlineGoalProjectionModel(minMonths,maxMonths,receivedOnly);
   const now=FinInsurance.today();
   const schedules=new Map(),windows=new Map();
   function paymentWindow(gi,firstDue){
@@ -2186,7 +2203,7 @@ function buildGoalProjectionModel(minMonths = 18, maxMonths = 48) {
       schedules.set(gi,stages);
     }
   });
-  if(!schedules.size)return buildSingleDeadlineGoalProjectionModel(minMonths,maxMonths);
+  if(!schedules.size)return buildSingleDeadlineGoalProjectionModel(minMonths,maxMonths,receivedOnly);
   const expanded=[],mapping=original.map(()=>[]),stageByIndex=new Map();
   original.forEach((g,gi)=>{
     if(!schedules.has(gi)){mapping[gi].push(expanded.length);expanded.push(g);return;}
@@ -2203,11 +2220,17 @@ function buildGoalProjectionModel(minMonths = 18, maxMonths = 48) {
     if(saved>0)expanded[mapping[gi][0]].manualSaved+=saved;
   });
   let model;
-  try {goalsData=expanded;model=buildSingleDeadlineGoalProjectionModel(minMonths,maxMonths);}
+  try {goalsData=expanded;model=buildSingleDeadlineGoalProjectionModel(minMonths,maxMonths,receivedOnly);}
   finally {goalsData=original;}
   const sumSeries=(indices,key)=>Array.from({length:model.MONTHS},(_,m)=>indices.reduce((s,i)=>s+(model[key][i]?.[m]||0),0));
   const summed={...model,recurringYearRows:{}};
-  for(const key of ['allocationData','allocationBaseData','allocationCashflowData','requiredMonthlyData'])summed[key]=mapping.map(indices=>sumSeries(indices,key));
+  for(const key of ['allocationData','allocationBaseData','allocationCashflowData','advanceAllocationData','requiredMonthlyData'])summed[key]=mapping.map(indices=>sumSeries(indices,key));
+  summed.assignmentFunding=mapping.map(indices=>indices.reduce((part,i)=>{
+    const other=model.assignmentFunding[i];
+    for(const key of ['cash','claims','unbacked','early'])part[key]+=other[key];
+    for(const [month,value] of Object.entries(other.months))part.months[month]=(part.months[month]||0)+value;
+    return part;
+  },{cash:0,claims:0,unbacked:0,early:0,months:{}}));
   summed.progressDollars=mapping.map((indices,gi)=>sumSeries(schedules.has(gi)?indices.filter(i=>stageByIndex.get(i).current):indices,'progressDollars'));
   summed.goalState=mapping.map((indices,gi)=>{
     if(!schedules.has(gi))return {...model.goalState[indices[0]],idx:gi};
@@ -2229,17 +2252,17 @@ function buildGoalProjectionModel(minMonths = 18, maxMonths = 48) {
     const rows=[...yearGroups].map(([year,parts])=>{
       const yearStates=parts.map(i=>model.goalState[i]),checks=milestones.filter(m=>m.paymentYear===year);
       const name=g.insuranceManaged?g.name:g.name.replace(/\s+\d{4}$/,'');
-      return {name:name+' '+year,paymentYear:year,initialSaved:checks.reduce((s,m)=>s+m.initialSaved,0),manualAssigned:yearStates.reduce((s,x)=>s+x.manualAssigned,0),effectiveTarget:yearStates.reduce((s,x)=>s+x.effectiveTarget,0),deadlineMo:Math.max(...yearStates.map(x=>x.deadlineMo)),completedAt:yearStates.every(x=>x.completedAt!==null)?Math.max(...yearStates.map(x=>x.completedAt)):null,insuranceMilestones:checks,recurringKind:g.insuranceManaged?'insurance':'propertyTax',allocation:sumSeries(parts,'allocationData')};
+      return {name:name+' '+year,paymentYear:year,initialSaved:checks.reduce((s,m)=>s+m.initialSaved,0),manualAssigned:yearStates.reduce((s,x)=>s+x.manualAssigned,0),advanceAssigned:yearStates.reduce((s,x)=>s+x.advanceAssigned,0),effectiveTarget:yearStates.reduce((s,x)=>s+x.effectiveTarget,0),deadlineMo:Math.max(...yearStates.map(x=>x.deadlineMo)),completedAt:yearStates.every(x=>x.completedAt!==null)?Math.max(...yearStates.map(x=>x.completedAt)):null,insuranceMilestones:checks,recurringKind:g.insuranceManaged?'insurance':'propertyTax',allocation:sumSeries(parts,'allocationData')};
     });
     summed.recurringYearRows[gi]=rows;
     if(g.insuranceManaged)summed.insuranceYearRows=rows;
     // Retain existing checkpoint fields for the shared UI and compatibility.
-    return {...states[0],idx:gi,name:g.name,recurringForecastYears:[window.firstYear,window.lastYear],recurringForecastUntil:window.until,recurringKind:g.insuranceManaged?'insurance':'propertyTax',baseTarget:currentTarget,effectiveTarget:currentTarget,initialSaved:states.reduce((s,x)=>s+Math.min(x.initialSaved,x.baseTarget),0),saved:currentProgress.at(-1),deadlineMo:milestones.length?Math.max(...states.map(x=>x.deadlineMo)):null,startMo:0,completedAt:completion<0?null:completion,baseCompletedAt:completion<0?null:completion,insuranceCurrentBase:currentBase,insuranceCurrentAdjustments:currentAdjustments,insuranceMilestones:milestones,insuranceUnverified:unverified,insuranceGap:gap,plannedTotal:summed.allocationData[gi].reduce((s,x)=>s+x,0)};
+    return {...states[0],idx:gi,name:g.name,recurringForecastYears:[window.firstYear,window.lastYear],recurringForecastUntil:window.until,recurringKind:g.insuranceManaged?'insurance':'propertyTax',baseTarget:currentTarget,effectiveTarget:currentTarget,initialSaved:states.reduce((s,x)=>s+Math.min(x.initialSaved,x.baseTarget),0),manualAssigned:indices.reduce((s,i)=>s+model.goalState[i].manualAssigned,0),saved:currentProgress.at(-1),deadlineMo:milestones.length?Math.max(...states.map(x=>x.deadlineMo)):null,startMo:0,completedAt:completion<0?null:completion,baseCompletedAt:completion<0?null:completion,insuranceCurrentBase:currentBase,insuranceCurrentAdjustments:currentAdjustments,insuranceMilestones:milestones,insuranceUnverified:unverified,insuranceGap:gap,plannedTotal:summed.allocationData[gi].reduce((s,x)=>s+x,0)};
   });
   return summed;
 }
 
-function buildSingleDeadlineGoalProjectionModel(minMonths = 18, maxMonths = 48) {
+function buildSingleDeadlineGoalProjectionModel(minMonths = 18, maxMonths = 48, receivedOnly = false) {
   const today = new Date();
   const forecastBaseMonthly = getNextMonthPlannedSavings();
   const urgOrder = { Critical:0, High:1, Medium:2, Low:3 };
@@ -2270,10 +2293,15 @@ function buildSingleDeadlineGoalProjectionModel(minMonths = 18, maxMonths = 48) 
     return compareGoalPriorityOrder(a.gs, b.gs);
   }
 
+  const depForTimeline = computeDeployableBalance();
+  const assignmentFunding = goalAssignmentFunding(depForTimeline);
+  const assignmentOrder=getPrioritizedGoalIndexes();
+  const earlySalaryVisualByMonth = new Map((depForTimeline.futureSalaryGoalBuckets||[]).map(b=>[b.monthKey,Math.max(0,Number(b.goalBucket)||0)]));
+  const earlyAssignedTotal = assignmentFunding.reduce((sum,p)=>sum+p.early,0);
   const goalState = goalsData.map((g, gi) => {
     const txSaved = getSavedViaTransactions(g.name);
     const spentViaGoalTx = getGoalSpentViaTransactions(g.name);
-    const initialSaved = g.manualSaved + txSaved;
+    const initialSaved = Math.max(0,(Number(g.manualSaved)||0)-assignmentFunding[gi].early) + txSaved;
     const bufferPct = Number(g.goalBuffer || 0) || 0;
     const effectiveTarget = g.target * (1 + bufferPct / 100);
     const rawStartMo = monthOffsetFromToday(g.startDate) ?? 0;
@@ -2298,7 +2326,8 @@ function buildSingleDeadlineGoalProjectionModel(minMonths = 18, maxMonths = 48) 
       effectiveTarget,
       spentViaGoalTx,
       initialSaved,
-      manualAssigned:Math.max(0,Number(g.manualSaved)||0),
+      manualAssigned:Math.max(0,(Number(g.manualSaved)||0)-assignmentFunding[gi].early),
+      advanceAssigned:assignmentFunding[gi].early,
       saved: Math.min(initialSaved, effectiveTarget),
       monthlyAlloc: savedMonthlyAlloc || suggestedNoDeadlineAlloc,
       monthlyAllocIsSuggested: savedMonthlyAlloc <= 0 && suggestedNoDeadlineAlloc > 0,
@@ -2319,7 +2348,8 @@ function buildSingleDeadlineGoalProjectionModel(minMonths = 18, maxMonths = 48) 
     const monthly = Math.max(1, gs.monthlyAlloc || forecastBaseMonthly || 1);
     return Math.max(mx, gs.startMo + Math.ceil(remaining / monthly));
   }, 0);
-  const MONTHS = Math.max(minMonths, Math.min(maxMonths, Math.max(maxDeadline, maxCompletionGuess) + 6));
+  const lastReceivedMonth=Math.max(0,...[...earlySalaryVisualByMonth.keys()].map(monthOffsetFromToday));
+  const MONTHS = Math.max(minMonths, Math.min(maxMonths, Math.max(maxDeadline, maxCompletionGuess,lastReceivedMonth) + 6));
 
   const labels = Array.from({ length: MONTHS }, (_, m) => monthLabel(m));
   const fullLabels = Array.from({ length: MONTHS }, (_, m) => monthLabel(m, true));
@@ -2339,6 +2369,7 @@ function buildSingleDeadlineGoalProjectionModel(minMonths = 18, maxMonths = 48) 
   }
   incomeBoosts.forEach(b => {
     const signedAmount = _boostSignedAmount(b);
+    if(receivedOnly && signedAmount>0)return;
     _forEachBoostActiveMonth(b, MONTHS, monthOffsetFromToday, m => {
       let included=true, destination="Shared goal funds";
       if (signedAmount < 0 || b.toGoal === "any") {
@@ -2366,18 +2397,13 @@ function buildSingleDeadlineGoalProjectionModel(minMonths = 18, maxMonths = 48) 
   const cashflowReductionData = Array(MONTHS).fill(0);
   const forecastStartMonth = 0;
 
-  // Current-month forecast uses only the cash that truly belongs to today.
-  // Early future salary is physically in the account, but its surplus stays
-  // tagged to the salary month so current overspend can eat into that month.
-  const depForTimeline = computeDeployableBalance();
+  // Opening assignments consume only the current-month pool. Advance
+  // assignments enter as contributions in their recorded salary month.
   const manualAssignedNow = goalsData.reduce((sum, goal) => sum + Math.max(0, Number(goal.manualSaved || 0)), 0);
-  const currentUnassignedGoalCash = Math.max(0, goalAssignableFunds(depForTimeline) - manualAssignedNow);
-  const earlySalaryVisualByMonth = new Map(
-    (depForTimeline.futureSalaryGoalBuckets || []).map(item => [
-      item.monthKey,
-      Math.max(0, Number(item.goalBucket || 0))
-    ])
-  );
+  const openingAssigned = Math.max(0,manualAssignedNow-earlyAssignedTotal);
+  const currentMonthFunds=CashRules.planningTotal(depForTimeline.currentMonthCash??depForTimeline.deployable,depForTimeline.claimReceivableForGoals||0);
+  const currentUnassignedGoalCash=Math.max(0,currentMonthFunds-openingAssigned);
+  const advanceAllocationData=goalState.map(()=>Array(MONTHS).fill(0));
 
   let deficitCarry = Math.max(0, Number(depForTimeline.currentCashShortfall) || 0) + Math.max(0, (CashRules.cents(manualAssignedNow)-CashRules.cents(goalAssignableFunds(depForTimeline)))/100);
   let surplusCarry=0;
@@ -2454,19 +2480,17 @@ function buildSingleDeadlineGoalProjectionModel(minMonths = 18, maxMonths = 48) 
   for (let m = 0; m < MONTHS; m++) {
     const isForecastMonth = m >= forecastStartMonth;
     const forecastMonthDate = new Date(today.getFullYear(), today.getMonth() + m, 1);
-    // Current-month cash already includes any future-dated salary sitting in the bank,
-    // after that future month's budget has been protected. Never add its surplus again
-    // as an allocatable future-month pool: that would double-count the same dollars.
+    // Each received salary bucket enters its own month, never the opening pool.
     const visualEarlySalarySurplus = m > 0
       ? (earlySalaryVisualByMonth.get(monthKeyFromDate(forecastMonthDate)) || 0)
       : 0;
     const plannedBaseForMonth = m === 0
       ? currentUnassignedGoalCash
-      : (visualEarlySalarySurplus > 0 ? visualEarlySalarySurplus : getPlannedSavingsForMonth(forecastMonthDate));
+      : (earlySalaryVisualByMonth.has(monthKeyFromDate(forecastMonthDate)) ? visualEarlySalarySurplus : receivedOnly ? 0 : getPlannedSavingsForMonth(forecastMonthDate));
     const recordedSalary=m===0?0:getRecordedFutureSalaryForMonth(forecastMonthDate);
     const salaryExpected = m === 0 ? 0 : (recordedSalary || Math.max(0, historicalStats.avgMonthlyIncome || 0));
     const budgetExpected = m === 0 ? 0 : computeFutureMonthBudgetReserve(forecastMonthDate);
-    const budgetDeficit = m > 0 ? Math.max(0, budgetExpected - salaryExpected) : 0;
+    const budgetDeficit = m > 0 && (!receivedOnly || recordedSalary>0) ? Math.max(0, budgetExpected - salaryExpected) : 0;
     const carryIn = deficitCarry;
     const surplusIn=surplusCarry;
     const reduction = Math.max(0, -poolBoost[m]);
@@ -2478,7 +2502,7 @@ function buildSingleDeadlineGoalProjectionModel(minMonths = 18, maxMonths = 48) 
     // All incoming forecast cash first covers a real cash deficit.
     let deficitPaidByBoost = Math.min(cashflowPool, deficitCarry);
     cashflowPool -= deficitPaidByBoost; deficitCarry -= deficitPaidByBoost;
-    const ledger = { salary:salaryExpected, recordedSalary, budget:budgetExpected, base:plannedBaseForMonth, adjustmentRows:adjustmentRows[m], adjustment:poolBoost[m]+directed, carryIn, surplusIn, budgetDeficit, carryOut:0, available:0, allocated:0, unallocated:0 };
+    const ledger = { openingAssigned:m===0?openingAssigned:0, advanceAssigned:0, advanceRequested:0, salary:salaryExpected, recordedSalary, budget:budgetExpected, base:plannedBaseForMonth, adjustmentRows:adjustmentRows[m], adjustment:poolBoost[m]+directed, carryIn, surplusIn, budgetDeficit, carryOut:0, available:0, allocated:0, unallocated:0 };
     const monthPoolAvailable = basePool + cashflowPool;
     const monthPoolUsed = Array(goalState.length).fill(0);
     cashflowReductionData[m] = isForecastMonth ? -Math.max(0, -poolBoost[m]) : 0;
@@ -2503,6 +2527,21 @@ function buildSingleDeadlineGoalProjectionModel(minMonths = 18, maxMonths = 48) 
 
       return usedTotal;
     };
+
+    // Respect existing manual earmarks, but only fund them from received
+    // month cash after reductions and deficits. Any unfunded portion remains
+    // a goal shortfall for the ordinary allocator, not fictitious progress.
+    const key=monthKeyFromDate(forecastMonthDate);
+    let advanceBudget=Math.min(basePool,visualEarlySalarySurplus);
+    for(const gi of assignmentOrder){
+      const requested=assignmentFunding[gi].months[key]||0;
+      if(!requested)continue;
+      ledger.advanceRequested+=requested;
+      const gs=goalState[gi];
+      const used=allocateToGoal(gs,gi,m,Math.min(advanceBudget,requested),"base");
+      advanceBudget-=used;basePool-=used;monthPoolUsed[gi]+=used;
+      advanceAllocationData[gi][m]=used;ledger.advanceAssigned+=used;
+    }
 
     for(const [parent,series] of recurringBoost){
       let directed=series[m];
@@ -2646,6 +2685,9 @@ function buildSingleDeadlineGoalProjectionModel(minMonths = 18, maxMonths = 48) 
     allocationData,
     allocationBaseData,
     allocationCashflowData,
+    advanceAllocationData,
+    lastReceivedMonth,
+    assignmentFunding,
     progressDollars,
     requiredMonthlyData,
     unallocatedData,
@@ -3002,6 +3044,11 @@ function renderSavingsTimeline(container, dep) {
   }
 
   // ── Per-goal state ─────────────────────────────────────────────
+  const depForTimeline = computeDeployableBalance();
+  const assignmentFunding = goalAssignmentFunding(depForTimeline);
+  const assignmentOrder=getPrioritizedGoalIndexes();
+  const earlySalaryVisualByMonth = new Map((depForTimeline.futureSalaryGoalBuckets||[]).map(b=>[b.monthKey,Math.max(0,Number(b.goalBucket)||0)]));
+  const earlyAssignedTotal = assignmentFunding.reduce((sum,p)=>sum+p.early,0);
   const goalState = goalsData.map((g, gi) => {
     const txSaved = getSavedViaTransactions(g.name);
     const spentViaGoalTx = getGoalSpentViaTransactions(g.name);

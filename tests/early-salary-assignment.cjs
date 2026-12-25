@@ -1,0 +1,62 @@
+const assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('node:vm');
+let date='2026-12-25T04:00:00Z';
+class Clock extends Date{constructor(...a){super(...(a.length?a:[date]));}static now(){return +new Date(date);}}
+const c=vm.createContext({console,Date:Clock,Intl,setTimeout,clearTimeout,localStorage:{getItem:()=>null,setItem(){}},document:{addEventListener(){},getElementById:()=>null,querySelectorAll:()=>[]},CONFIG:{sheetName:'Transactions'}});
+c.window=c;c.addEventListener=()=>{};
+for(const file of ['cash-rules.js','business.js','insurance-engine.js','goals.js','goals-compact.js','goals-clarity.js','goals-insights.js'])vm.runInContext(fs.readFileSync(file,'utf8'),c);
+const run=s=>vm.runInContext(s,c);
+const near=(a,b)=>assert.ok(Math.abs(a-b)<1e-6,`${a} != ${b}`);
+run(`allAccounts=[{name:'Bank',type:'Savings'},{name:'Restricted',type:'Savings'}];goalSavingsAccts=['Bank'];ccOwed=0;goalsInsuranceState=null;
+budgetSummary={billsRows:[{category:'Rent',allocated:400,fundingAccount:'Bank'},{category:'Restricted bill',allocated:900,fundingAccount:'Restricted'}],monthlyRows:[{category:'Food',allocated:100,monthOverrides:{'2027-01':200}}]};
+allTxForGoals=[{Date:'2026-12-01',Transaction:'Opening Balance',Account:'Bank',Amount:1500},{Date:'2027-01-01',Account:'Bank',Amount:1600,'Main Category':'Income','Sub Category':'Salary'},{Date:'2027-02-01',Account:'Bank',Amount:900,'Main Category':'Income','Sub Category':'Salary'},{Date:'2027-01-01',Account:'Restricted',Amount:9999,'Main Category':'Income','Sub Category':'Salary'},
+{Date:'2026-11-01',Transaction:'Claim',Amount:100,'Claim Status':'Pending','Claim Amount':100}];
+savingsBalances=computeAccountBalances(allTxForGoals);historicalStats.avgMonthlyIncome=600;
+goalsData=[{name:'Example wants',group:'Wants',target:1000,manualSaved:0,priority:1,endDate:'2027-01-31'},{name:'Example need',group:'Needs',target:9000,manualSaved:0,endDate:'2027-12-31'}];
+incomeBoosts=[{label:'January expense',kind:'reduce',amount:250,frequency:'once',fromMonth:'2027-01',toGoal:'any'},{label:'Unreceived bonus',kind:'boost',amount:600,frequency:'once',fromMonth:'2027-02',toGoal:'any'}];
+var dep=computeDeployableBalance(),model=buildGoalProjectionModel(18,36);
+renderClarityPage=()=>{};updateCompactSaveStatus=()=>{};persistGoalsToExcel=()=>{throw Error('Unexpected save');};`);
+assert.equal(c.dep.rawSavings,4000);assert.equal(c.dep.futureSalaryHold,1100);
+assert.equal(c.dep.currentMonthCash,1000);assert.equal(c.dep.futureSalaryGoalBucketTotal,1400);
+assert.equal(c.dep.deployable,2400);assert.equal(run('goalAssignableFunds(dep)'),2500);
+assert.equal(c.dep.externallyFundedBills,900);
+assert.equal(c.model.monthLedger[0].base,1100);
+assert.equal(c.model.monthLedger[1].base,1000);
+assert.equal(c.model.monthLedger[2].base,400);
+assert.equal(c.model.monthLedger[1].available,750);
+assert.equal(c.model.monthLedger[2].available,1000);
+run('compactSmartAssign();model=buildGoalProjectionModel(18,36);');
+assert.equal(run('goalsData[0].manualSaved'),0,'Needs first even when Want has an earlier deadline and forced priority');
+assert.equal(run('goalsData[1].manualSaved'),2250,'Only received funds, less January reduction; expected bonus not assigned');
+assert.equal(c.model.goalState[1].initialSaved,1100);
+assert.equal(c.model.monthLedger[0].openingAssigned,1100);
+assert.equal(c.model.monthLedger[1].advanceRequested,750);
+assert.equal(c.model.monthLedger[1].advanceAssigned,750);
+assert.equal(c.model.monthLedger[2].advanceRequested,400);
+assert.equal(c.model.monthLedger[2].advanceAssigned,400);
+assert.equal(c.model.progressDollars[1][0],1100);
+assert.equal(c.model.progressDollars[1][1],1850);
+assert.equal(c.model.progressDollars[1][2],2850,'February includes received cash and expected boost once');
+for(const l of c.model.monthLedger){near(l.available,l.allocated+l.unallocated);near(l.available,l.base+l.surplusIn+l.adjustment-l.carryIn-l.budgetDeficit+l.carryOut);}
+const html=run('clarityCashHTML(computeDeployableBalance())');
+assert.match(html,/Jan 2027 savings received early/);assert.match(html,/Feb 2027 savings received early/);assert.doesNotMatch(html,/Future salary savings protected/);
+assert.equal(run('goalsData[1].manualSaved'),2250,'Forecast and reconciliation never write saved assignment');
+const scenario=run('goalSpendScenario(300)');
+assert.equal(scenario.model.monthLedger[1].base,1000,'Spending scenario rebuckets remaining cash rather than counting early salary twice');
+// Simulate rollover with the December bill and expense fully paid. No new January deposit.
+date='2027-01-01T04:00:00Z';
+run(`allTxForGoals.push({Date:'2026-12-29',Account:'Bank',Amount:400,'Main Category':'Bills','Sub Category':'Rent'},{Date:'2026-12-29',Account:'Bank',Amount:100,'Main Category':'Monthly Expenses','Sub Category':'Food'});
+savingsBalances=computeAccountBalances(allTxForGoals);dep=computeDeployableBalance();model=buildGoalProjectionModel(18,36);`);
+assert.equal(c.dep.futureSalaryGoalBucketTotal,400);
+assert.equal(c.dep.deployable,2400,'January rollover reclassifies early salary but does not increase cash');
+assert.equal(c.model.monthLedger[0].base,0);
+assert.equal(c.model.monthLedger[0].openingAssigned,2100);
+assert.equal(c.model.monthLedger[1].recordedSalary,900);
+assert.equal(c.model.monthLedger[1].base,400);
+assert.equal(c.model.monthLedger[0].carryOut,250,'Current adjustment is reflected, not ignored');
+assert.equal(c.model.progressDollars[1][1],2850,'February total unaffected by month rollover');
+// Early salary overspent before month: no fictitious assignable cash.
+date='2026-12-25T04:00:00Z';
+run(`savingsBalances={Bank:1200};dep=computeDeployableBalance();model=buildGoalProjectionModel(18,36);`);
+assert.equal(c.dep.deployable,100);assert.equal(c.dep.currentMonthCash,0);assert.equal(c.dep.futureSalaryGoalBucketTotal,100);
+assert.equal(c.model.monthLedger[1].base,100);assert.equal(c.model.monthLedger[2].base,0,'Zero bucket never falls through to estimated salary');
+console.log('Early salary: shared protections, multiple received months, Needs-first preview, conditional claims, adjustments, no positive estimate assignment, cash conservation, spending scenario and rollover.');

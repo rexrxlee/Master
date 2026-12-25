@@ -12,10 +12,10 @@ const rows=[{Date:'2026-12-01',Transaction:'Opening Balance',Account:'Bank',Amou
 for(const c of [b,g])Object.assign(c,{accounts,bills,monthly,rows});
 const br=vm.runInContext('budgetAccountTypes=accounts;budgetTransactions=rows;billsBudget=bills;monthlyBudget=monthly;extraAllowanceAccounts=CashRules.fundingAccounts("bank|Overdraft",accounts);getExtraAllowanceFundingPosition()',b);
 const gr=vm.runInContext('allAccounts=accounts;allTxForGoals=rows;budgetSummary={billsRows:bills,monthlyRows:monthly};goalSavingsAccts=CashRules.fundingAccounts("bank|Overdraft",accounts);savingsBalances=computeAccountBalances(rows);ccOwed=computeCCOwed(rows);computeDeployableBalance()',g);
-for(const [actual,expected] of [[br.cashLeft,5100],[gr.deployable,5100],[br.claimsComingBack,900],[gr.claimReceivableForGoals,900],[br.nextMonthBudgetBlock,3600],[gr.futureSalaryHold,3600],[br.futureSalarySavings,1400],[gr.futureSalaryGoalBucketTotal,1400]])assert.equal(actual,expected);
+for(const [actual,expected] of [[br.cashLeft,6500],[gr.deployable,6500],[br.currentMonthCash,5100],[gr.currentMonthCash,5100],[br.claimsComingBack,900],[gr.claimReceivableForGoals,900],[br.nextMonthBudgetBlock,3600],[gr.futureSalaryHold,3600],[br.futureSalarySavings,1400],[gr.futureSalaryGoalBucketTotal,1400]])assert.equal(actual,expected);
 vm.runInContext('goalsData=[{name:"Emergency Fund",target:20000,manualSaved:6300,endDate:"2028-12-31"}];historicalStats.avgMonthlyIncome=5000;incomeBoosts=[{label:"Parents",kind:"reduce",amount:500,frequency:"once",fromMonth:"2027-01",toGoal:"any"}];this.model=buildGoalProjectionModel(18,36)',g);
-assert.ok(Math.abs(g.model.monthLedger[0].carryOut-300)<1e-7);
-assert.ok(Math.abs(g.model.monthLedger[1].available-600)<1e-7);
+assert.ok(Math.abs(g.model.monthLedger[0].carryOut-0)<1e-7);
+assert.ok(Math.abs(g.model.monthLedger[1].available-900)<1e-7);
 const edge=vm.runInContext(`CashRules.futureSalaryHold([
 {Date:'2027-01-01',Account:'Bank',Amount:300,'Main Category':'Income','Sub Category':'Salary'},
 {Date:'2027-12-01',Account:'Bank',Amount:500,'Main Category':'Income','Sub Category':'Salary'},

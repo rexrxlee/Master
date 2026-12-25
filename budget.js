@@ -281,7 +281,7 @@ function renderCashLeftPanel() {
   const impactClass = funding.cashLeft > 0 ? "ok" : "danger";
   const impactTitle = funding.cashLeft > 0 ? "Cash left" : "No cash left";
   const protectedText = funding.futureSalaryReceived
-    ? "card payments, current bills, remaining monthly expenses, and future salary reserved for its recorded month"
+    ? "card payments, current bills, remaining monthly expenses, and future-month budgets"
     : "card payments, current bills, and remaining monthly expenses";
   const impactText = funding.cashLeft > 0
     ? `${formatCurrency(funding.cashLeft)} remains after protecting ${protectedText}.`
@@ -303,13 +303,16 @@ function renderCashLeftPanel() {
         <div>
           <span>Selected account cash <b>${formatCurrency(funding.available)}</b></span>
           <span>Credit card owed <b>-${formatCurrency(funding.creditCardOwed)}</b></span>
+          <span>Unpaid bills funded outside selected accounts (not deducted) <b>${formatCurrency(funding.externallyFundedBills)}</b></span>
           <span>Current bills protected <b>-${formatCurrency(funding.currentBillsProtected)}</b></span>
           <span>Monthly expenses left protected <b>-${formatCurrency(funding.monthlyExpensesProtected)}</b></span>
           <span>Future salary budgets protected <b>-${formatCurrency(funding.nextMonthBudgetBlock)}</b></span>
-          <span>Future salary savings protected <b>-${formatCurrency(funding.futureSalarySavings)}</b></span>
+          <span>Cash for goals (including early savings) <b>${formatCurrency(funding.cashLeft)}</b></span>
+          <span>Of which: current-month cash <b>${formatCurrency(funding.currentMonthCash)}</b></span>
+          ${funding.futureSalaryBuckets.map(b=>`<span>Of which: ${escapeHtml(b.monthKey)} savings received early <b>${formatCurrency(b.goalBucket)}</b></span>`).join("")}
           <span>Goal funds including pending claims <b>${formatCurrency(CashRules.planningTotal(funding.cashLeft,funding.claimsComingBack))}</b></span>
-          <span>Pending claims (not included) <b>${formatCurrency(funding.claimsComingBack)}</b></span>
-          <span>Cash left <b>${formatCurrency(funding.cashLeft)}</b></span>
+          <span>Pending claims (not cash) <b>${formatCurrency(funding.claimsComingBack)}</b></span>
+
         </div>
       </div>
     </div>`;
@@ -352,7 +355,7 @@ function getExtraAllowanceFundingPosition() {
   const claimsComingBack = CashRules.pendingClaims(budgetTransactions);
   const monthlyExpensesProtected = CashRules.monthlyReserve(computeBudgetSectionRows(monthlyBudget, "Monthly Expenses"));
   const position = CashRules.cashPosition(available,creditCardOwed,currentBillsProtected,monthlyExpensesProtected,hold);
-  return { accounts: savingsAccounts, selected, available, creditCardOwed, currentBillsProtected, externallyFundedBills, futureSalaryReceived:hold.futureSalary>0, nextMonthBudgetBlock:hold.total, futureSalarySavings:position.bucketTotal, monthlyExpensesProtected, claimsComingBack, cashLeft:position.cash };
+  return { accounts: savingsAccounts, selected, available, creditCardOwed, currentBillsProtected, externallyFundedBills, futureSalaryReceived:hold.futureSalary>0, nextMonthBudgetBlock:hold.total, futureSalarySavings:position.bucketTotal, monthlyExpensesProtected, claimsComingBack, currentMonthCash:position.cash, futureSalaryBuckets:position.buckets, cashLeft:position.afterBudget };
 }
 
 function computeCurrentBillsProtected(selectedAccountNames = []) {
