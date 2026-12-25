@@ -2386,6 +2386,10 @@ function buildSingleDeadlineGoalProjectionModel(minMonths = 18, maxMonths = 48, 
   const currentMonthFunds=CashRules.planningTotal(depForTimeline.currentMonthCash??depForTimeline.deployable,depForTimeline.claimReceivableForGoals||0);
   const currentUnassignedGoalCash=Math.max(0,currentMonthFunds-openingAssigned);
   const advanceAllocationData=goalState.map(()=>Array(MONTHS).fill(0));
+  // Only flexible shared contributions may move between goals. Manual
+  // earmarks and goal-directed additions retain their original attribution.
+  const sharedBase=goalState.map(()=>Array(MONTHS).fill(0));
+  const sharedCashflow=goalState.map(()=>Array(MONTHS).fill(0));
 
   let deficitCarry = Math.max(0, Number(depForTimeline.currentCashShortfall) || 0) + Math.max(0, (CashRules.cents(manualAssignedNow)-CashRules.cents(goalAssignableFunds(depForTimeline)))/100);
   let surplusCarry=0;
@@ -2495,6 +2499,7 @@ function buildSingleDeadlineGoalProjectionModel(minMonths = 18, maxMonths = 48, 
 
       if (requested > 0 && basePool > 0) {
         const baseUsed = allocateToGoal(gs, gi, m, Math.min(basePool, requested), "base", targetCap);
+        sharedBase[gi][m] += baseUsed;
         basePool -= baseUsed;
         requested -= baseUsed;
         usedTotal += baseUsed;
@@ -2502,6 +2507,7 @@ function buildSingleDeadlineGoalProjectionModel(minMonths = 18, maxMonths = 48, 
 
       if (requested > 0 && cashflowPool > 0) {
         const cashflowUsed = allocateToGoal(gs, gi, m, Math.min(cashflowPool, requested), "cashflow", targetCap);
+        sharedCashflow[gi][m] += cashflowUsed;
         cashflowPool -= cashflowUsed;
         requested -= cashflowUsed;
         usedTotal += cashflowUsed;
@@ -2655,11 +2661,97 @@ function buildSingleDeadlineGoalProjectionModel(minMonths = 18, maxMonths = 48, 
     });
   }
 
+  // The conservative Needs-first run is a funding certificate. Only relax
+  // it when every buffered Need (including each annual checkpoint) is
+  // covered by its deadline. Move flexible dollars, never create income,
+  // delay a Need past its deadline, or borrow a future salary into today.
+  const needsOnTrack=goalState.every((gs,i)=>gs.group!=="Needs" ||
+    (gs.deadlineMo===null ? gs.initialSaved>=gs.effectiveTarget-.005 :
+      gs.deadlineMo<MONTHS && progressDollars[i][Math.max(0,gs.deadlineMo)]>=gs.effectiveTarget-.005));
+  if(!receivedOnly && needsOnTrack){
+    const wants=goalItems().filter(({gs})=>gs.group==="Wants").sort(compareProjection);
+    const needs=goalItems().filter(({gs})=>gs.group==="Needs" && gs.deadlineMo!==null && !isForcePriorityGoal(gs))
+      .sort((a,b)=>b.gs.deadlineMo-a.gs.deadlineMo||compareProjection(a,b));
+    const move=(series,source,from,to,m,amount)=>{
+      series[from][m]-=amount;series[to][m]+=amount;
+      source[from][m]-=amount;source[to][m]+=amount;
+      allocationData[from][m]-=amount;allocationData[to][m]+=amount;
+    };
+    for(let m=0;m<MONTHS;m++){
+      for(const {gs:want,gi:w} of wants){
+        if(m<want.startMo || (want.recurringParent && m>want.recurringCutoffMo))continue;
+        // Spend money already carried in this month if the same dollars
+        // would otherwise fund this Want later. The minimum carry proves
+        // no intervening expense, reserve or contribution needs that cash.
+        let carry=unallocatedData[m];
+        for(let later=m+1;later<MONTHS && carry>.000001;later++){
+          const amount=Math.min(carry,sharedBase[w][later]);
+          if(amount>.000001){
+            // Carry becomes base in the following month. Use its actual
+            // source in the earlier month, keeping source totals balanced.
+            const b=Math.min(amount,unallocatedBaseData[m]), c=amount-b;
+            sharedBase[w][m]+=b;allocationBaseData[w][m]+=b;
+            sharedCashflow[w][m]+=c;allocationCashflowData[w][m]+=c;
+            sharedBase[w][later]-=amount;allocationBaseData[w][later]-=amount;
+            allocationData[w][m]+=amount;allocationData[w][later]-=amount;
+            unallocatedBaseData[m]-=b;unallocatedCashflowData[m]-=c;
+            for(let k=m;k<later;k++){
+              if(k>m){unallocatedBaseData[k]-=amount;monthLedger[k].surplusIn-=amount;}
+              unallocatedData[k]-=amount;monthLedger[k].unallocated-=amount;
+              if(k>m)monthLedger[k].available-=amount;
+            }
+            monthLedger[m].allocated+=amount;
+            monthLedger[later].surplusIn-=amount;
+            monthLedger[later].allocated-=amount;monthLedger[later].available-=amount;
+            carry-=amount;
+          }
+          carry=Math.min(carry,unallocatedBaseData[later]);
+        }
+        for(const {gs:need,gi:n} of needs){
+          // Never delay a contribution beyond the Need's own checkpoint.
+          const last=Math.min(MONTHS-1,need.deadlineMo,need.recurringCutoffMo??Infinity);
+          for(let later=Math.max(m+1,need.startMo);later<=last;later++){
+            const sources=[[sharedBase,allocationBaseData],[sharedCashflow,allocationCashflowData]];
+            for(const [earlierSeries,earlierSource] of sources)for(const [laterSeries,laterSource] of sources){
+              const amount=Math.min(earlierSeries[n][m],laterSeries[w][later]);
+              if(amount<=.000001)continue;
+              move(earlierSeries,earlierSource,n,w,m,amount);
+              move(laterSeries,laterSource,w,n,later,amount);
+            }
+          }
+        }
+      }
+    }
+    // Rebuild all derived timing/progress fields from the amended schedule.
+    goalState.forEach((gs,i)=>{
+      let saved=Math.min(gs.initialSaved,gs.effectiveTarget);
+      gs.completedAt=saved>=gs.effectiveTarget-.000001?0:null;
+      gs.baseCompletedAt=saved>=gs.baseTarget-.000001?0:null;
+      gs.waitMonths=0;gs.plannedTotal=0;
+      for(let m=0;m<MONTHS;m++){
+        if(gs.deadlineMo!==null && m>=gs.startMo && saved<gs.effectiveTarget)
+          requiredMonthlyData[i][m]=Math.max(0,gs.effectiveTarget-saved)/Math.max(1,gs.deadlineMo-m+1);
+        gs.plannedTotal+=allocationData[i][m];
+        saved=Math.min(gs.effectiveTarget,saved+allocationData[i][m]);
+        progressDollars[i][m]=saved;
+        if(gs.baseCompletedAt===null && saved>=gs.baseTarget-.000001)gs.baseCompletedAt=m;
+        if(gs.completedAt===null && saved>=gs.effectiveTarget-.000001)gs.completedAt=m;
+        if(m>=gs.startMo && saved<gs.effectiveTarget-.005 && allocationData[i][m]<=.000001 && monthLedger[m].available>0)gs.waitMonths++;
+      }
+      gs.saved=saved;
+    });
+    monthLedger.forEach((l,m)=>{
+      l.wantsDeferredForNeeds=false;
+      l.reservedForFutureNeeds=goalState.some((gs,i)=>gs.group==="Needs" && progressDollars[i][m]<gs.effectiveTarget-.005)?Math.max(0,l.unallocated):0;
+    });
+  }
+
   return {
     today,
     forecastBaseMonthly,
     goalState,
     MONTHS,
+    needsOnTrack,
     pendingClaimsForPlan: depForTimeline.claimReceivableForGoals || 0,
     labels,
     fullLabels,
