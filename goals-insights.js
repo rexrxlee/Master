@@ -14,7 +14,11 @@ function goalSpendScenario(amount, sourceIndex=null) {
     }
   }
   try {
-    computeDeployableBalance=()=>({...dep,rawSavings:dep.rawSavings-amount,deployable:Math.max(0,dep.deployable-amount)});
+    computeDeployableBalance=()=>{
+      if(!Number.isFinite(dep.rawSavings))return {...dep,deployable:Math.max(0,dep.deployable-amount)};
+      const position=CashRules.cashPosition(dep.rawSavings-amount,ccOwed,dep.unpaidGoalBills,dep.remainingMonthlyExpenseBudget,{total:dep.futureSalaryHold,details:dep.futureSalaryHoldDetails||[]});
+      return {...dep,rawSavings:dep.rawSavings-amount,deployable:position.afterBudget,currentMonthCash:position.cash,currentCashShortfall:position.shortfall,futureSalaryGoalBuckets:position.buckets,futureSalaryGoalBucketTotal:position.bucketTotal};
+    };
     const model=buildGoalProjectionModel(18,60);
     const assigned=goalsData.reduce((s,g)=>s+Number(g.manualSaved||0),0);
     const nearNeed=goalsData.reduce((s,g,i)=>s+Math.max(0,compactRequiredAssignedToday(i)-compactRecordedForGoal(i)),0);
@@ -76,7 +80,7 @@ function goalForecastChart(model, axisEnd=null) {
     const y=70+i*rowHeight+groupOffset,done=g.completedAt,deadline=g.deadlineMo;
     const late=done===null||(deadline!==null&&done>deadline)||g.insuranceMilestones?.some(m=>m.inRange&&m.gap>.005),color=late?'#b9514e':'#18786b';
     // Show opening assignments only, not proposed or future contributions.
-    const initial=Math.max(0,opening(g)||0),target=Math.max(0,Number(g.effectiveTarget)||0);
+    const initial=Math.max(0,(opening(g)||0)+(g.advanceAssigned||0)),target=Math.max(0,Number(g.effectiveTarget)||0);
     const ratio=target>0?initial/target:0;
     const percent=target>0?(ratio<1?Math.min(99.9,Math.round(ratio*1000)/10):Math.round(ratio*1000)/10):null;
     const percentLabel=percent===null?'—':percent+'%';
@@ -89,7 +93,7 @@ function goalForecastChart(model, axisEnd=null) {
       svg+=`<rect x="${x+3}" y="${y+1}" width="${cell-10}" height="24" rx="4" fill="${value>0?color:'#f3f6f5'}"/><text x="${x+cell/2-2}" y="${y+17}" text-anchor="middle" style="fill:${value>0?'#fff':'#83958f'};font-size:11px">${value>0?money(value):'—'}</text>`;
     }
   });
-  return `<div class="gi-chart gi-monthly-chart">${svg}</svg></div><p class="gc-note">Scroll horizontally for later months. Each solid chunk shows the <b>assigned cash (current month) or forecast contribution (future months)</b>; totals above sum the goal chunks below. Saved amounts and mini progress bars include recorded goal payments and current assignments (including expected claims), against the target including any buffer. Monthly contributions exclude earlier recorded payments. Current assignments are counted once in the current month; they are not new income or a history of past deposits. Dotted outlines mark target months. Insurance and annual property tax are split by payment year, limited to the earliest unpaid payment year and the following year. Each payment checkpoint is checked separately; later obligations are outside this forecast, not cancelled. Zero contributions are shown as —. Slider changes are temporary previews.</p>`;
+  return `<div class="gi-chart gi-monthly-chart">${svg}</svg></div><p class="gc-note">Scroll horizontally for later months. Each solid chunk shows the <b>assigned cash (current month) or forecast contribution (future months)</b>; totals above sum the goal chunks below. Saved amounts and mini progress bars include recorded goal payments and current assignments (including expected claims), against the target including any buffer. Monthly contributions exclude earlier recorded payments. Advance assignments are already earmarked and count as contributions only in their salary month, after adjustments. They are not new income or a history of past deposits. Dotted outlines mark target months. Insurance and annual property tax are split by payment year, limited to the earliest unpaid payment year and the following year. Each payment checkpoint is checked separately; later obligations are outside this forecast, not cancelled. Zero contributions are shown as —. Slider changes are temporary previews.</p>`;
 }
 function goalScenarioOutcome(g,i,model) {
   const deadline=g.deadlineMo, done=g.completedAt;

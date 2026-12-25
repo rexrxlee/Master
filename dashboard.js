@@ -64,7 +64,7 @@ async function loadDashboard(forceRefresh = false) {
       import("./property-tax-engine.js?v=1"),
       import("./property-tax-storage.js?v=1")
     ]);
-    await import("./goals.js?v=needs-first-1");
+    await import("./goals.js?v=early-salary-1");
     const financePlan = await window.calculateFinancePlanFromWorkbook(workbook);
     financeForecast=financePlan;
     financePlanGoalCash = financePlan.freeCash;
@@ -636,7 +636,7 @@ function renderFinanceManagementPlan(restoreSavedValues = true) {
   setText("planMonthlySurplus",monthlySurplus===null?"Unavailable":formatCurrency(monthlySurplus));
   setText("planForecastMonth",financeForecast?financeForecast.nextMonth+" · same forecast as Goals":"No forecast");
   setText("planInvestmentPreview",plannedAfterInvesting===null?"Unavailable":formatCurrency(plannedAfterInvesting));
-  setText("planAssignedNote",financeForecast?formatCurrency(financeForecast.assigned)+" assigned to goals; "+formatCurrency(Math.max(0,financeForecast.goalFunds-financeForecast.assigned))+" unassigned including claims.":"Goal assignments unavailable.");
+  setText("planAssignedNote",financeForecast?formatCurrency(financeForecast.goalFunds)+" total goal funds; "+formatCurrency(financeForecast.assigned)+" assigned; "+formatCurrency(Math.max(0,financeForecast.goalFunds-financeForecast.assigned))+" unassigned (includes claims). "+formatCurrency(financeForecast.earlySavings||0)+" early salary savings already received.":"Goal assignments unavailable.");
   setText("planEmergencyTarget", financePlanEmergencyTarget === null ? "Not set" : formatCurrency(emergencyTarget));
   setText("planTaxSaving",values.grossSalary>0?formatCurrency(estimatedTaxSaving):"Enter gross salary");
 

@@ -26,9 +26,10 @@ function clarityGroupedGoalCards(){
 }
 function clarityCash(dep) {
   const assigned = compactMoney(goalsData.reduce((s,g)=>s+Math.max(0,+g.manualSaved||0),0));
-  return {assigned,free:compactMoney(goalAssignableFunds(dep)-assigned),reserved:compactMoney(ccOwed+dep.remainingBudget+dep.futureSalaryHold+(dep.futureSalaryGoalBucketTotal||0))};
+  return {assigned,free:compactMoney(goalAssignableFunds(dep)-assigned),reserved:compactMoney(ccOwed+dep.remainingBudget+dep.futureSalaryHold)};
 }
 function clarityGoalRows(model) {
+  const funding=model.assignmentFunding||goalAssignmentFunding();
   return model.goalState.map((state,idx)=>{
     const goal=goalsData[idx], insurance=!!state.insuranceMilestones;
     const month=Math.min(model.MONTHS-1,Math.max(0,state.deadlineMo??17));
@@ -36,32 +37,47 @@ function clarityGoalRows(model) {
     const base=insurance?state.insuranceCurrentBase:model.allocationBaseData[idx];
     const boosts=insurance?state.insuranceCurrentAdjustments:model.allocationCashflowData[idx];
     const assigned=compactMoney(Math.max(0,+goal.manualSaved||0));
-    const backing=goalAssignmentFunding()[idx];
+    const backing=funding[idx];
     const recorded=insurance?0:compactRecordedForGoal(idx);
     const now=compactMoney(Math.min(state.effectiveTarget,assigned+recorded));
     const proposed=compactMoney(base?.[0]||0);
     const future=compactMoney(sum(base)-proposed+sum(boosts));
-    const projected=compactMoney(now+proposed+future);
+    const projected=compactMoney(model.progressDollars[idx][month]);
     const target=compactMoney(state.effectiveTarget);
     const gap=compactMoney(insurance?state.insuranceGap:Math.max(0,target-projected));
     const unknown=insurance?state.insuranceUnverified:state.deadlineMo===null||state.deadlineMo>=model.MONTHS;
-    const status=unknown?'Check deadline':gap>=.01?'Shortfall':now>=target?(backing.unbacked>.005?'Assignment not fully funded':backing.claims>.005?'Covered incl. pending claims':'Covered now'):'On track · forecast';
+    const status=unknown?'Check deadline':gap>=.01?'Shortfall':state.initialSaved>=target?(backing.unbacked>.005?'Assignment not fully funded':backing.claims>.005?'Covered incl. pending claims':'Covered now'):'On track · forecast';
     return {idx,name:state.name,insurance,state,assigned,backing,recorded,now,proposed,future,projected,target,gap,unknown,status,month};
   });
 }
 function clarityCashHTML(dep) {
   const cash=clarityCash(dep);
   const line=(label,value,cls='')=>`<div class="gc-ledger-row ${cls}"><span>${label}</span><b>${formatCurrency(value)}</b></div>`;
+  const earlyRows=(dep.futureSalaryGoalBuckets||[]).map(b=>line('Of which: '+escapeHtml(b.label||b.monthKey)+' savings received early',b.goalBucket)).join('');
+  const budgetRows=(dep.futureSalaryHoldDetails||[]).map(b=>line('− '+escapeHtml(b.label||b.monthKey)+' budget protected',b.budgetReserve??b.reserve)).join('');
   return `<section class="gc-cash" aria-label="Cash reconciliation"><div class="gc-kpis">
-    <div class="gc-kpi primary"><span>Total goal funds · including claims</span><strong>${formatCurrency(CashRules.planningTotal(dep.deployable,dep.claimReceivableForGoals))}</strong><small>${formatCurrency(dep.deployable)} cash now + ${formatCurrency(dep.claimReceivableForGoals)} pending claims</small></div>
+    <div class="gc-kpi primary"><span>Total goal funds · including claims</span><strong>${formatCurrency(CashRules.planningTotal(dep.deployable,dep.claimReceivableForGoals))}</strong><small>${formatCurrency(dep.deployable)} received cash + ${formatCurrency(dep.claimReceivableForGoals)} pending claims</small>${dep.futureSalaryGoalBucketTotal>.005?`<small>Includes ${formatCurrency(dep.futureSalaryGoalBucketTotal)} received savings for future months</small>`:''}</div>
     <div class="gc-kpi"><span>Assigned to goals</span><strong>${formatCurrency(cash.assigned)}</strong><small>Cash and expected claims earmarked in this plan</small></div>
     <div class="gc-kpi ${cash.free<0?'warning':''}"><span>${cash.free<0?'Over-assigned':'Not yet assigned'}</span><strong>${formatCurrency(Math.abs(cash.free))}</strong><small>${cash.free<0?'Reduce assignments before saving':'Available to assign in your plan'}</small></div>
-    </div><details class="gc-reconcile"><summary>Where these numbers come from <span>Bank balances → available goal funds</span></summary><div class="gc-reconcile-grid"><div>
-    ${line('Selected account balances',dep.rawSavings)}${line('− Credit cards owed',ccOwed)}${line('− Bills still to pay',dep.unpaidGoalBills)}${line('− Monthly expenses still reserved',dep.remainingMonthlyExpenseBudget)}${line('− Future salary budgets protected',dep.futureSalaryHold)}${line('− Future salary savings protected',dep.futureSalaryGoalBucketTotal||0)}${line('= Cash after protections',dep.rawSavings-cash.reserved,'total')}
-    ${dep.currentCashShortfall>.005?`<p class="gc-alert">Cash shortfall: ${formatCurrency(dep.currentCashShortfall)}. Future income must cover this before goals.</p>`:''}</div><div>
-    ${line('Cash for goals today',dep.deployable)}${line('+ Pending claims',dep.claimReceivableForGoals)}${line('= Total goal funds including claims',CashRules.planningTotal(dep.deployable,dep.claimReceivableForGoals),'total')}${line('− Assigned to goals',cash.assigned)}${line('= Funds not yet assigned',cash.free,'total')}
-    <p>${formatCurrency(dep.externallyFundedBills||0)} of unpaid bills are funded by unselected accounts and excluded from this cash reserve.</p><p>Assignments earmark cash and expected reimbursements. They do not move money.</p><p><b>${formatCurrency(dep.claimReceivableForGoals)} pending claims included in total goal funds.</b> Pending claims can be assigned. Forecasts assume they arrive before the relevant goal deadlines; spending-room estimates still use received cash only. Cash is attributed to goals in funding-priority order, then claims.</p>
-    <p>Early salary stays protected for its recorded month. Spending already reflected in account balances is not deducted twice.</p></div></div></details></section>`;
+    </div><details class="gc-reconcile"><summary>Reconcile goal funds <span>Bank balances → available goal funds</span></summary><div class="gc-reconcile-grid"><div>
+    ${line('Selected account balances',dep.rawSavings)}
+    ${line('− Credit cards owed',ccOwed)}
+    ${line('− Bills still to pay (selected funding accounts)',dep.unpaidGoalBills)}
+    <p>${formatCurrency(dep.externallyFundedBills||0)} of unpaid bills funded outside selected accounts are not deducted.</p>
+    ${line('− Monthly expenses still reserved',dep.remainingMonthlyExpenseBudget)}
+    ${budgetRows||line('− Future-month budgets protected',dep.futureSalaryHold)}
+    ${dep.currentCashShortfall>.005?line('= Cash balance after protections',-dep.currentCashShortfall,'total'):''}
+    ${line('= Cash for goals after protections',dep.deployable,'total')}
+    ${dep.currentCashShortfall>.005?`<p class="gc-alert">Cash shortfall: ${formatCurrency(dep.currentCashShortfall)}. Future income must cover this before goals.</p>`:''}
+    ${line('Of which: current-month cash',dep.currentMonthCash??dep.deployable)}${earlyRows}
+    </div><div>
+    ${line('Cash for goals today',dep.deployable)}
+    ${line('+ Pending claims',dep.claimReceivableForGoals)}
+    ${line('= Total goal funds including claims',goalAssignableFunds(dep),'total')}
+    ${line('− Assigned to goals',cash.assigned)}
+    ${line('= Funds not yet assigned',cash.free,'total')}
+    <p><b>${formatCurrency(dep.claimReceivableForGoals)} pending claims included in total goal funds.</b> Claims are not cash until received. Assignments earmark funds; they do not move money.</p>
+    <p>Received future-month savings are assignable now, but count as contributions in their salary month, after that month's cashflow adjustments. The month allocation is recalculated from the current balances and assignment priorities; no second deposit is assumed.</p></div></div></details></section>`;
 }
 function clarityGoalCard(goal,idx) {
   const recorded=compactRecordedForGoal(idx),assigned=compactTotalAssignedForGoal(idx);
@@ -81,7 +97,7 @@ function renderClarityPage() {
   const container=document.getElementById('goalsContainer');
   container.innerHTML=`<nav class="gc-tabs" aria-label="Goal views"><button data-goal-tab="overview" onclick="switchGoalView('overview')">Overview</button><button data-goal-tab="monthly" onclick="switchGoalView('monthly')">Monthly plan</button><button data-goal-tab="settings" onclick="switchGoalView('settings')">Settings</button></nav>
   <div data-goal-view="overview"><div id="compactGoalSummary"></div><div id="gcOverall" aria-live="polite"></div><div id="goalInsights"></div><div class="gc-section-head"><div><h2>Your goals</h2><p>Needs, including their buffers, are funded before Wants. Suggestions redistribute assignments in preview only.</p></div><button class="btn-primary" onclick="compactSmartAssign()">Suggest assignments</button></div><div id="compactAssignTotal" class="gc-note"></div><div id="compactGoalRows">${clarityGroupedGoalCards()}</div></div>
-  <div data-goal-view="monthly" hidden><section class="gc-panel"><div class="gc-section-head"><div><h2>Where each month’s money goes</h2><p>Today is a proposed allocation of existing cash. Later months are forecasts.</p></div><label>Show<select id="gcHorizon" onchange="renderClarityMonthly(goalClarityModel)"><option value="12">12 months</option><option value="24">24 months</option><option value="60">Full forecast</option></select></label></div><div id="compactGoalTimeline"></div></section></div>
+  <div data-goal-view="monthly" hidden><section class="gc-panel"><div class="gc-section-head"><div><h2>Where each month’s money goes</h2><p>Received savings can be assigned today; early salary stays in its salary month. Future income is estimated.</p></div><label>Show<select id="gcHorizon" onchange="renderClarityMonthly(goalClarityModel)"><option value="12">12 months</option><option value="24">24 months</option><option value="60">Full forecast</option></select></label></div><div id="compactGoalTimeline"></div></section></div>
   <div data-goal-view="settings" hidden><section class="gc-panel"><h2>Funding accounts</h2><p>Only selected savings accounts fund this plan.</p><div class="cg-accounts">${allAccounts.filter(a=>a.type==='Savings').map(a=>`<label><input type="checkbox" value="${escapeHtml(a.name)}" ${goalSavingsAccts.includes(a.name)?'checked':''} onchange="toggleGoalAccount(this)">${escapeHtml(a.name)} <strong>${formatCurrency(savingsBalances[a.name]||0)}</strong></label>`).join('')}</div></section>
   <section class="gc-panel"><h2>Forecast adjustments</h2><p>Expected bonuses and changes to future saving capacity. Pending claims are not automatically included.</p><div id="compactAdjustments"></div></section>
   <details class="gc-panel"><summary>Add a goal</summary><form class="cg-add-form" onsubmit="event.preventDefault();addCompactGoal(this)"><label>Goal name<input name="name" required maxlength="100"></label><label>Target ($)<input name="target" type="number" min="0.01" step="0.01" required></label><label>Start<input name="start" type="date" value="${today}" required></label><label>Deadline<input name="end" type="date" required></label><label>Priority<select name="urgency">${compactPriorityOptions('Medium')}</select></label><label>Group<select name="group">${compactGroupOptions('Wants')}</select></label><button type="submit" class="btn-primary">Add goal</button><p class="cg-form-message" role="status"></p></form></details>
@@ -105,7 +121,11 @@ function renderClarityForecast() {
     document.getElementById(`cgBar_${r.idx}`).style.width=Math.min(100,100*r.now/Math.max(1,r.target))+'%';
     document.getElementById(`cgStatus_${r.idx}`).textContent=`${due} · ${r.insurance?(r.state.recurringKind==='propertyTax'?'Next tax payment':'Next premium cycle'): 'Projected by deadline'}: ${formatCurrency(r.projected)}${r.recorded?` · ${formatCurrency(r.recorded)} earlier recorded progress`:''}`;
     const line=(label,n)=>`<div class="gc-ledger-row"><span>${label}</span><b>${formatCurrency(n)}</b></div>`;
-    let detail=`${line('Assigned cash',r.backing.cash)}${line('+ Assigned pending claims',r.backing.claims)}${r.backing.unbacked>.005?line('+ Unfunded assignment',r.backing.unbacked):''}${r.recorded?line('+ Earlier recorded progress',r.recorded):''}${line('+ Proposed from unassigned funds',r.proposed)}${line('+ Future income & adjustments',r.future)}${line('= Projected funding',r.projected)}${line('Target',r.target)}<p>Progress includes assigned cash, pending claims and recorded progress. Forecast amounts are estimates.</p>`;
+    const earlyFunded=compactMoney((model.advanceAllocationData?.[r.idx]||[]).slice(0,r.month+1).reduce((s,n)=>s+n,0));
+    let detail=`<h4>Assigned today</h4>${line('Current-month cash',r.backing.cash-r.backing.early)}${Object.entries(r.backing.months).map(([month,amount])=>line('+ Advance assignment · '+escapeHtml(formatMonthKeyLabel(month)),amount)).join('')}${line('+ Expected claims',r.backing.claims)}${r.backing.unbacked>.005?line('+ Unfunded assignment',r.backing.unbacked):''}${line('= Total assigned',r.assigned)}
+    <h4>Forecast to target date</h4>${line('Opening progress (excludes advance assignments)',Math.min(r.state.effectiveTarget,r.state.initialSaved))}${line('+ Proposed current-month allocation',r.proposed)}${line('+ Future monthly contributions',r.future)}${line('= Projected funding at deadline',r.projected)}${line('Target',r.target)}
+    ${r.backing.early>.005&&!r.insurance?`<p>${formatCurrency(earlyFunded)} of advance assignments is included in future monthly contributions by the target date, after cashflow adjustments. It is not added twice.</p>`:''}<p>Projected progress is capped at the target including its buffer. Expected claims and future income remain conditional.</p>`;
+
     if(r.insurance){detail+=`<div class="gc-table-wrap"><table><thead><tr><th>Ready by</th><th>${r.state.recurringKind==='propertyTax'?'Tax payment':'Premiums'}</th><th>Projected</th><th>Status</th></tr></thead><tbody>${r.state.insuranceMilestones.map(m=>`<tr><td>${escapeHtml(m.fundBy)}${m.current?'':' · renewal'}</td><td>${formatCurrency(m.amount)}</td><td>${formatCurrency(m.projected)}</td><td>${!m.inRange?'Beyond range':m.gap>=.01?formatCurrency(m.gap)+' short':'On track'}</td></tr>`).join('')}</tbody></table></div><p>${r.state.recurringKind==='propertyTax'?'Future annual tax is estimated at the current bill amount.':'Premium funding is scheduled at least 30 days before payment.'} The target above covers only the next payment cycle. The shared forecast includes payment years ${r.state.recurringForecastYears.join(" and ")}. The window advances after the earlier year is fully paid.</p>`;}
     document.getElementById(`gcBreakdown_${r.idx}`).innerHTML=detail;
     document.getElementById(`cgAssignedMetric_${r.idx}`).textContent=formatCurrency(r.assigned);
@@ -149,31 +169,32 @@ function renderClarityMonthly(model) {
     const ledger=model.monthLedger[m];
     const parts=clarityRoundedParts([...model.allocationData.map(a=>a[m]||0),model.unallocatedData[m]||0]);
     const allocated=compactMoney(parts.slice(0,-1).reduce((s,n)=>s+n,0));
-    const opening=m===0?cash.assigned:0;
+    const opening=ledger.openingAssigned||0;
     const unbacked=m===0?Math.max(0,-cash.free):0;
     const splitTotal=compactMoney(ledger.available+opening);
     const available=compactMoney(splitTotal-unbacked);
-    const summary=m===0?'Existing funds · proposed split':ledger.surplusIn>.005?'Income + earlier unused funds':'Income forecast · after budget';
+    const summary=m===0?'Current-month funds · proposed split':ledger.recordedSalary?'Received salary · advance assignments':ledger.surplusIn>.005?'Income + earlier unused funds':'Income forecast · after budget';
     html+=`<details class="gc-month" ${m===0?'open':''}><summary><span><b>${escapeHtml(model.fullLabels[m])}</b><small>${summary}</small></span><strong>${formatCurrency(available)}</strong></summary><div class="gc-month-body"><div class="gc-month-source"><h4>Money available</h4>`;
     const line=clarityMonthlyLedgerRow;
     if(m===0){
-      html+=line('Cash available now',dep.deployable)+line('Pending claims',dep.claimReceivableForGoals||0,'Expected reimbursements, not received cash',true)+line('Total goal funds including claims',goalAssignableFunds(dep),'',false,'total')+line('Already assigned to goals',opening)+line('Unassigned funds for this month',ledger.base)+(unbacked>.005?line('Unfunded opening assignments',unbacked,'Must be covered by future income or reduced',true):'');
+      html+=line('Current-month cash',dep.currentMonthCash??dep.deployable)+line('Pending claims',dep.claimReceivableForGoals||0,'Expected reimbursements, not received cash',true)+line('Current-month goal funds',CashRules.planningTotal(dep.currentMonthCash??dep.deployable,dep.claimReceivableForGoals),'',false,'total')+line('Already assigned to this month',-opening)+line('Unassigned funds for this month',ledger.base)+(unbacked>.005?line('Unfunded opening assignments',unbacked,'Must be covered by future income or reduced',true):'');
     }else{
       const monthDate=new Date(model.today.getFullYear(),model.today.getMonth()+m,1);
       html+=line(ledger.recordedSalary?'Salary received early':'Estimated recurring salary',ledger.salary)+claritySalaryBreakdown(ledger,monthDate)+line('Budget reserve',-ledger.budget);
       const breakdown=getFutureMonthBudgetBreakdown(monthDate);
       html+=`<details><summary>Budget reserve breakdown</summary><p>Regular budgets with month overrides, less spending already recorded for that month. Bills funded outside selected accounts are excluded.</p>${[['Bill',breakdown.bills],['Monthly expense',breakdown.monthly]].map(([label,rows])=>rows.map(row=>line(label+': '+row.category,row.allocated)+(Math.abs(row.spent||0)>.005?line('Already recorded: '+row.category,-row.spent):'')).join('')).join('')}</details>`;
       const protectedSurplus=Math.max(0,ledger.salary-ledger.budget-ledger.base);
-      if(ledger.recordedSalary&&protectedSurplus>.005)html+=line('Early salary surplus already used or protected',-protectedSurplus);
+      if(ledger.recordedSalary&&protectedSurplus>.005)html+=line('Early salary surplus absorbed by existing cash shortfall',-protectedSurplus);
       html+=line('Income available after budget',ledger.base,'Before cashflow adjustments',false,'total');
     }
+    if(ledger.advanceRequested>.005)html+=line('Advance assignments made today',ledger.advanceRequested,'Included in this month, not extra cash')+line('Of which: funded after adjustments',ledger.advanceAssigned);
     if(ledger.surplusIn>.005)html+=line('Unused funds carried from earlier months',ledger.surplusIn,'Not new income',true);
     html+=clarityAdjustmentBreakdown(ledger);
     if(ledger.budgetDeficit>.005)html+=line('This month’s budget shortfall',-ledger.budgetDeficit);
     if(ledger.carryIn>.005)html+=line(m===0?'Opening cash and assignment shortfall':'Earlier cash and assignment shortfall',-ledger.carryIn);
-    if(ledger.carryOut>.005)html+=line('Uncovered shortfall carried forward',ledger.carryOut,'Not spendable cash; remaining deficit',true);
+    if(ledger.carryOut>.005)html+=line('Uncovered shortfall carried forward',ledger.carryOut,'Reconciliation only; not income or spendable cash',true);
     html+=`<div class="gc-ledger-row total"><span>${m===0&&unbacked>.005?'Funded portion of split':'Available for this split'}</span><b>${formatCurrency(available)}</b></div>${ledger.carryOut>.005?`<p class="gc-alert">${formatCurrency(ledger.carryOut)} shortfall carries forward.</p>`:''}</div><div class="gc-month-dest"><h4>${m===0?'Proposed assignments':'Planned contributions'}</h4>`;
-    model.goalState.forEach((g,i)=>{const n=compactMoney(parts[i]+(m===0?Number(goalsData[i].manualSaved||0):0));if(n>.005)html+=`<div class="gc-ledger-row"><span>${escapeHtml(g.name)}${g.insuranceMilestones?'<small>Includes renewals as their saving windows open</small>':''}</span><b>${formatCurrency(n)}</b></div>`;});
+    model.goalState.forEach((g,i)=>{const n=compactMoney(parts[i]+(m===0?Number(g.manualAssigned||0):0));if(n>.005)html+=`<div class="gc-ledger-row"><span>${escapeHtml(g.name)}${g.insuranceMilestones?'<small>Includes renewals as their saving windows open</small>':''}${model.advanceAllocationData?.[i]?.[m]>.005?'<small>Includes '+formatCurrency(model.advanceAllocationData[i][m])+' assigned in advance</small>':''}</span><b>${formatCurrency(n)}</b></div>`;});
     html+=`<div class="gc-ledger-row"><span>${ledger.reservedForFutureNeeds>.005?'Reserved for unfinished Needs · carried forward':'Unallocated · carried forward'}</span><b>${formatCurrency(parts.at(-1))}</b></div><div class="gc-ledger-row total"><span>${unbacked>.005?'Total planned (includes unfunded)':'Total'}</span><b>${formatCurrency(compactMoney(allocated+opening+parts.at(-1)))}</b></div></div></div></details>`;
   }
   document.getElementById('compactGoalTimeline').innerHTML=html+'</div><p class="gc-note">The same forecast powers the goal cards and this monthly split. Cashflow additions first cover cash shortfalls, then Needs before Wants. Future recurring Needs keep separate saving windows; unused funds are held until those windows open. Wants-directed additions join shared funding while Needs are unfinished. Unused funds roll into the next month; they are not new income. Only add adjustments for money not already recorded. Amounts are rounded together so displayed totals reconcile. Insurance and annual property tax contributions include renewals in the earliest unpaid payment year and following year only; they do not increase the next-payment target.</p>';
@@ -186,8 +207,8 @@ updateCompactAllocationSummary=function(){document.getElementById('compactGoalSu
 // second weighted algorithm. Cash and pending claims are assignable; future salary boosts are not.
 compactSmartAssign=function(){
   goalsData.forEach(g=>{g.manualSaved=0;});
-  const model=withGoalCalculationCache(()=>buildGoalProjectionModel(18,60));
-  const parts=clarityRoundedParts(model.allocationBaseData.map(a=>a[0]||0));
+  const model=withGoalCalculationCache(()=>buildGoalProjectionModel(18,60,true));
+  const parts=clarityRoundedParts(model.allocationBaseData.map(a=>a.slice(0,model.lastReceivedMonth+1).reduce((sum,n)=>sum+n,0)));
   goalsData.forEach((g,i)=>{g.manualSaved=parts[i];});
   renderClarityPage();updateCompactSaveStatus();
 };
