@@ -1,5 +1,6 @@
 let budgetAccountTypes = [];
 let budgetTransactions = [];
+let budgetCashflowAdjustments = [];
 let billsBudget = [];
 let monthlyBudget = [];
 let budgetAutoSaveTimer = null;
@@ -35,6 +36,7 @@ async function loadBudgetPage(forceRefresh = false) {
     if (!budgetSheet)      throw new Error("Sheet not found: " + BUDGET_SHEET);
 
     budgetTransactions = readTransactionSheet(transactionSheet);
+    budgetCashflowAdjustments=CashRules.adjustmentRows(budgetSheet.AF2?.v);
     billsBudget        = readBudgetSection(budgetSheet, "A2:B21", "Bills");
     monthlyBudget      = readBudgetSection(budgetSheet, "F2:G13", "Monthly Expenses");
     applyBudgetFundingMap(budgetSheet);
@@ -292,7 +294,7 @@ function renderCashLeftPanel() {
         <div class="extra-allowance-funding-head">
           <div>
             <strong>Cash left</strong>
-            <p>Cash available after card debt and protected budgets. Pending claims are excluded until received. Selected funding accounts are shared with Goals.</p>
+            <p>Cash after card debt and protected budgets, before scheduled cashflow commitments. Pending claims are excluded from cash until received. Selected funding accounts are shared with Goals.</p>
           </div>
         </div>
         <div class="extra-allowance-account-list">${accountRows}</div>
@@ -307,10 +309,13 @@ function renderCashLeftPanel() {
           <span>Current bills protected <b>-${formatCurrency(funding.currentBillsProtected)}</b></span>
           <span>Monthly expenses left protected <b>-${formatCurrency(funding.monthlyExpensesProtected)}</b></span>
           <span>Future salary budgets protected <b>-${formatCurrency(funding.nextMonthBudgetBlock)}</b></span>
-          <span>Cash for goals (including early savings) <b>${formatCurrency(funding.cashLeft)}</b></span>
+          <span>Cash before cashflow commitments (including early savings) <b>${formatCurrency(funding.cashLeft)}</b></span>
           <span>Of which: current-month cash <b>${formatCurrency(funding.currentMonthCash)}</b></span>
           ${funding.futureSalaryBuckets.map(b=>`<span>Of which: ${escapeHtml(b.monthKey)} savings received early <b>${formatCurrency(b.goalBucket)}</b></span>`).join("")}
-          <span>Goal funds including pending claims <b>${formatCurrency(CashRules.planningTotal(funding.cashLeft,funding.claimsComingBack))}</b></span>
+          <span>Goal funds before cashflow commitments (including claims) <b>${formatCurrency(CashRules.planningTotal(funding.cashLeft,funding.claimsComingBack))}</b></span>
+          ${funding.cashflow.rows.filter(r=>r.reserved>.005).map(r=>`<span>${escapeHtml(r.monthKey)} · ${escapeHtml(r.label)} (reserved) <b>-${formatCurrency(r.reserved)}</b></span>`).join("")}
+          <span>Assignable cash after cashflow commitments <b>${formatCurrency(funding.cashLeft-funding.cashflow.cashReserved)}</b></span>
+          <span>Assignable goal funds including claims <b>${formatCurrency(funding.assignableGoalFunds)}</b></span>
           <span>Pending claims (not cash) <b>${formatCurrency(funding.claimsComingBack)}</b></span>
 
         </div>
@@ -355,7 +360,8 @@ function getExtraAllowanceFundingPosition() {
   const claimsComingBack = CashRules.pendingClaims(budgetTransactions);
   const monthlyExpensesProtected = CashRules.monthlyReserve(computeBudgetSectionRows(monthlyBudget, "Monthly Expenses"));
   const position = CashRules.cashPosition(available,creditCardOwed,currentBillsProtected,monthlyExpensesProtected,hold);
-  return { accounts: savingsAccounts, selected, available, creditCardOwed, currentBillsProtected, externallyFundedBills, futureSalaryReceived:hold.futureSalary>0, nextMonthBudgetBlock:hold.total, futureSalarySavings:position.bucketTotal, monthlyExpensesProtected, claimsComingBack, currentMonthCash:position.cash, futureSalaryBuckets:position.buckets, cashLeft:position.afterBudget };
+  const cashflow=CashRules.cashflowProtection(position.cash,claimsComingBack,position.buckets,budgetCashflowAdjustments);
+  return { accounts: savingsAccounts, selected, available, creditCardOwed, currentBillsProtected, externallyFundedBills, futureSalaryReceived:hold.futureSalary>0, nextMonthBudgetBlock:hold.total, futureSalarySavings:position.bucketTotal, monthlyExpensesProtected, claimsComingBack, currentMonthCash:position.cash, futureSalaryBuckets:position.buckets, cashLeft:position.afterBudget, cashflow, assignableGoalFunds:cashflow.planning };
 }
 
 function computeCurrentBillsProtected(selectedAccountNames = []) {

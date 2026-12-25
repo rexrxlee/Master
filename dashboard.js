@@ -64,7 +64,7 @@ async function loadDashboard(forceRefresh = false) {
       import("./property-tax-engine.js?v=1"),
       import("./property-tax-storage.js?v=1")
     ]);
-    await import("./goals.js?v=early-salary-1");
+    await import("./goals.js?v=cashflow-reserve-1");
     const financePlan = await window.calculateFinancePlanFromWorkbook(workbook);
     financeForecast=financePlan;
     financePlanGoalCash = financePlan.freeCash;
@@ -636,7 +636,7 @@ function renderFinanceManagementPlan(restoreSavedValues = true) {
   setText("planMonthlySurplus",monthlySurplus===null?"Unavailable":formatCurrency(monthlySurplus));
   setText("planForecastMonth",financeForecast?financeForecast.nextMonth+" · same forecast as Goals":"No forecast");
   setText("planInvestmentPreview",plannedAfterInvesting===null?"Unavailable":formatCurrency(plannedAfterInvesting));
-  setText("planAssignedNote",financeForecast?formatCurrency(financeForecast.goalFunds)+" total goal funds; "+formatCurrency(financeForecast.assigned)+" assigned; "+formatCurrency(Math.max(0,financeForecast.goalFunds-financeForecast.assigned))+" unassigned (includes claims). "+formatCurrency(financeForecast.earlySavings||0)+" early salary savings already received.":"Goal assignments unavailable.");
+  setText("planAssignedNote",financeForecast?formatCurrency(financeForecast.goalFunds)+" before cashflow commitments; "+formatCurrency(financeForecast.cashflowReserved||0)+" reserved; "+formatCurrency(financeForecast.assignableGoalFunds??financeForecast.goalFunds)+" assignable; "+formatCurrency(financeForecast.assigned)+" assigned; "+formatCurrency(Math.abs(financeForecast.unassignedGoalFunds??(financeForecast.goalFunds-financeForecast.assigned)))+((financeForecast.unassignedGoalFunds??(financeForecast.goalFunds-financeForecast.assigned))<0?" over-assigned":" unassigned")+" (includes claims). "+formatCurrency(financeForecast.earlySavings||0)+" early salary savings already received.":"Goal assignments unavailable.");
   setText("planEmergencyTarget", financePlanEmergencyTarget === null ? "Not set" : formatCurrency(emergencyTarget));
   setText("planTaxSaving",values.grossSalary>0?formatCurrency(estimatedTaxSaving):"Enter gross salary");
 
@@ -690,7 +690,7 @@ function renderPlanPriorityList(values, monthlySurplus, threeMonthBuffer, emerge
   const list = document.getElementById("planPriorityList");
   if (!list) return;
   const items = [
-    `${formatCurrency(values.freeCash)} is goal cash after protected items, before goal assignments. Check Goals for spending room.`,
+    `${formatCurrency(values.freeCash)} is goal cash after protected budgets and cashflow commitments, before goal assignments. Check Goals for spending room.`,
     `Build emergency cash to at least ${formatCurrency(threeMonthBuffer)} first, then stretch toward ${formatCurrency(emergencyTarget)}.`,
     "Fund upcoming tax and insurance deadlines before optional goals.",
     monthlySurplus===null?"Forecast unavailable; reload Goals.":monthlySurplus>=0
