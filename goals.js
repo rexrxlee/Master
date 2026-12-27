@@ -22,6 +22,25 @@ if (typeof Chart !== "undefined" && typeof ChartDataLabels !== "undefined") {
 }
 
 let goalsData       = [];
+let loadedEmergencyFloorCell = "";
+const DEFAULT_EMERGENCY_FLOOR = 10000;
+function emergencyFloorValue(goal){
+  return Math.min(Math.max(0,Number(goal?.target)||0),Math.max(0,Number(goal?.safetyFloor)||0));
+}
+function emergencyFloorStatus(dep=computeDeployableBalance(),funding=goalAssignmentFunding(dep)){
+  const idx=goalsData.findIndex(g=>emergencyFloorValue(g)>0);
+  if(idx<0)return {idx:-1,target:0,funded:0,gap:0};
+  const target=emergencyFloorValue(goalsData[idx]),protection=goalCashflowProtection(dep);
+  const available=Math.max(0,dep.deployable-protection.cashReserved);
+  const over=Math.max(0,funding.reduce((n,p)=>n+p.cash,0)-available);
+  const funded=Math.min(target,Math.max(0,(funding[idx]?.cash||0)-over));
+  return {idx,target,funded,gap:Math.max(0,target-funded)};
+}
+function readEmergencyFloorCell(value){
+  if(value===undefined||value===null||value==="")return DEFAULT_EMERGENCY_FLOOR;
+  try{const data=JSON.parse(String(value));if(data?.kind==="emergency-safety-floor" && Number.isFinite(data.amount)&&data.amount>=0)return data.amount;}catch{}
+  return DEFAULT_EMERGENCY_FLOOR;
+}
 let goalsTaxRevision = 0;
 let goalsPropertyTaxRevision = 0;
 let allTxForGoals   = [];
@@ -281,6 +300,7 @@ function readGoalsFromSheet(sheet) {
   goalsTaxRevision = Number(tax?.revision || 0);
   let groups = {};
   try { groups = JSON.parse(String(sheet.AG2?.v || "{}")) || {}; } catch { /* Older workbooks have no groups. */ }
+  loadedEmergencyFloorCell=String(sheet.AN2?.v??"");
   const rows = XLSX.utils.sheet_to_json(sheet, { header:1, range:GOALS_RANGE, blankrows:false });
   return rows.map(row => ({
     name:        String(row[0] ?? "").trim(),
@@ -299,6 +319,7 @@ function readGoalsFromSheet(sheet) {
     color:       String(row[8] ?? "#4caf50").trim() || "#4caf50",
     goalBuffer:  Number(row[9] ?? 0)  || 0,   // extra % buffer above target (0-100)
     priority:    Number(row[10] ?? 0) || 0,
+    ...(accountKey(row[0])==="emergency fund"?{safetyFloor:readEmergencyFloorCell(loadedEmergencyFloorCell)}:{}),
   })).filter(g => g.name !== "");
 }
 
@@ -372,12 +393,29 @@ function goalAssignmentFunding(dep=computeDeployableBalance()) {
     const part=parts[i];part.months[bucket.monthKey]=(part.months[bucket.monthKey]||0)+used/100;part.early+=used/100;part.cash+=used/100;
     bucket.safe=Math.max(0,bucket.safe-used);
   };
+  // Earmark real cash for the emergency floor before optional/later assignments,
+  // after immediate Needs. Claims never count toward the cash-only floor.
+  const floorIndex=goalsData.findIndex(g=>emergencyFloorValue(g)>0);
+  if(floorIndex>=0){
+    const near=order.filter(i=>i!==floorIndex && goalFundingGroup(goalsData[i])==="Needs" && goalsData[i].endDate && offset(String(goalsData[i].endDate).slice(0,7))<=1);
+    const useCash=(i,limit)=>{
+      const used=Math.min(cash,remaining[i],limit);cash-=used;remaining[i]-=used;parts[i].cash+=used/100;
+      return limit-used;
+    };
+    for(const i of near)useCash(i,remaining[i]);
+    let floorLeft=useCash(floorIndex,CashRules.cents(emergencyFloorValue(goalsData[floorIndex])));
+    for(const bucket of buckets){
+      const before=remaining[floorIndex];
+      useBucket(floorIndex,bucket,Math.min(floorLeft,bucket.safe));
+      floorLeft-=before-remaining[floorIndex];
+    }
+  }
   // Assign current-month funding first, then each early month net of known
   // reductions. Never use an estimated positive adjustment as received cash.
   for(const i of order){
     const current=Math.min(cash,remaining[i]);cash-=current;remaining[i]-=current;
     const claim=Math.min(claims,remaining[i]);claims-=claim;remaining[i]-=claim;
-    parts[i].cash=current/100;parts[i].claims=claim/100;
+    parts[i].cash+=current/100;parts[i].claims=claim/100;
     for(const bucket of buckets)useBucket(i,bucket,bucket.safe);
   }
   // Existing manual allocations can exceed safe advance capacity. Retain the
@@ -2205,7 +2243,7 @@ function buildGoalProjectionModel(minMonths = 18, maxMonths = 48, receivedOnly =
   try {goalsData=expanded;model=buildSingleDeadlineGoalProjectionModel(minMonths,maxMonths,receivedOnly);}
   finally {goalsData=original;}
   const sumSeries=(indices,key)=>Array.from({length:model.MONTHS},(_,m)=>indices.reduce((s,i)=>s+(model[key][i]?.[m]||0),0));
-  const summed={...model,recurringYearRows:{}};
+  const summed={...model,recurringYearRows:{},emergencyFloor:{...model.emergencyFloor,idx:mapping.findIndex(indices=>indices.includes(model.emergencyFloor.idx))}};
   for(const key of ['allocationData','allocationBaseData','allocationCashflowData','advanceAllocationData','requiredMonthlyData'])summed[key]=mapping.map(indices=>sumSeries(indices,key));
   summed.assignmentFunding=mapping.map(indices=>indices.reduce((part,i)=>{
     const other=model.assignmentFunding[i];
@@ -2279,6 +2317,10 @@ function buildSingleDeadlineGoalProjectionModel(minMonths = 18, maxMonths = 48, 
   const assignmentFunding = goalAssignmentFunding(depForTimeline);
   const assignmentOrder=getPrioritizedGoalIndexes();
   const earlySalaryVisualByMonth = new Map((depForTimeline.futureSalaryGoalBuckets||[]).map(b=>[b.monthKey,Math.max(0,Number(b.goalBucket)||0)]));
+  const floorStatus=emergencyFloorStatus(depForTimeline,assignmentFunding);
+  const floorIndex=floorStatus.idx;
+  const floorTarget=floorStatus.target;
+  let floorCash=Math.max(0,floorStatus.funded-(assignmentFunding[floorIndex]?.early||0));
   const earlyAssignedTotal = assignmentFunding.reduce((sum,p)=>sum+p.early,0);
   const goalState = goalsData.map((g, gi) => {
     const txSaved = getSavedViaTransactions(g.name);
@@ -2393,6 +2435,12 @@ function buildSingleDeadlineGoalProjectionModel(minMonths = 18, maxMonths = 48, 
 
   let deficitCarry = Math.max(0, Number(depForTimeline.currentCashShortfall) || 0) + Math.max(0, (CashRules.cents(manualAssignedNow)-CashRules.cents(goalAssignableFunds(depForTimeline)))/100);
   let surplusCarry=0;
+  let conditionalCarry=0;
+  const unassignedClaims=Math.max(0,(depForTimeline.claimReceivableForGoals||0)-assignmentFunding.reduce((sum,p)=>sum+p.claims,0));
+  const floorProgress=Array(MONTHS).fill(0);
+  const floorReady=()=>floorCash>=floorTarget-.005;
+  // Protected floor contributions cannot be swapped back out for Wants.
+  const creditFloor=(gi,amount,m)=>{if(gi!==floorIndex)return 0;const used=Math.min(Math.max(0,amount),Math.max(0,floorTarget-floorCash));floorCash+=used;return used;};
 
   function allocateToGoal(gs, gi, m, amount, source="base", targetCap=gs.effectiveTarget) {
     if(gs.recurringParent && m>gs.recurringCutoffMo)return 0;
@@ -2482,6 +2530,7 @@ function buildSingleDeadlineGoalProjectionModel(minMonths = 18, maxMonths = 48, 
     const reduction = Math.max(0, -poolBoost[m]);
     const netBase = plannedBaseForMonth + surplusIn - reduction - carryIn - budgetDeficit;
     let basePool = Math.max(0, netBase);
+    let conditionalBase=Math.min(basePool,m===0?unassignedClaims:conditionalCarry);
     deficitCarry = Math.max(0, -netBase);
     let cashflowPool = isForecastMonth ? Math.max(0, poolBoost[m]) : 0;
     const directed = [...recurringBoost.values()].reduce((sum,series)=>sum+series[m],0) + goalState.reduce((sum, gs) => sum + (goalBoost[gs.name][m] || 0), 0);
@@ -2493,21 +2542,23 @@ function buildSingleDeadlineGoalProjectionModel(minMonths = 18, maxMonths = 48, 
     const monthPoolUsed = Array(goalState.length).fill(0);
     cashflowReductionData[m] = isForecastMonth ? -Math.max(0, -poolBoost[m]) : 0;
 
-    const allocateFromForecastPool = (gs, gi, amount, targetCap=gs.effectiveTarget) => {
+    const allocateFromForecastPool = (gs, gi, amount, targetCap=gs.effectiveTarget, cashOnly=false) => {
       let requested = Math.max(0, amount);
       let usedTotal = 0;
 
       if (requested > 0 && basePool > 0) {
-        const baseUsed = allocateToGoal(gs, gi, m, Math.min(basePool, requested), "base", targetCap);
-        sharedBase[gi][m] += baseUsed;
+        const baseUsed = allocateToGoal(gs, gi, m, Math.min(cashOnly?Math.max(0,basePool-conditionalBase):basePool, requested), "base", targetCap);
+        const actual=Math.min(baseUsed,Math.max(0,basePool-conditionalBase));
+        conditionalBase=Math.max(0,conditionalBase-(baseUsed-actual));
+        sharedBase[gi][m] += baseUsed-creditFloor(gi,actual,m);
         basePool -= baseUsed;
         requested -= baseUsed;
         usedTotal += baseUsed;
       }
 
-      if (requested > 0 && cashflowPool > 0) {
+      if (requested > 0 && cashflowPool > 0 && (!cashOnly||m>0)) {
         const cashflowUsed = allocateToGoal(gs, gi, m, Math.min(cashflowPool, requested), "cashflow", targetCap);
-        sharedCashflow[gi][m] += cashflowUsed;
+        sharedCashflow[gi][m] += cashflowUsed-creditFloor(gi,m>0?cashflowUsed:0,m);
         cashflowPool -= cashflowUsed;
         requested -= cashflowUsed;
         usedTotal += cashflowUsed;
@@ -2520,21 +2571,21 @@ function buildSingleDeadlineGoalProjectionModel(minMonths = 18, maxMonths = 48, 
     // month cash after reductions and deficits. Any unfunded portion remains
     // a goal shortfall for the ordinary allocator, not fictitious progress.
     const key=monthKeyFromDate(forecastMonthDate);
-    let advanceBudget=Math.min(basePool,visualEarlySalarySurplus);
+    let advanceBudget=Math.min(floorTarget?Math.max(0,basePool-conditionalBase):basePool,visualEarlySalarySurplus);
     for(const gi of assignmentOrder){
       const requested=assignmentFunding[gi].months[key]||0;
       if(!requested)continue;
       ledger.advanceRequested+=requested;
       const gs=goalState[gi];
       const used=allocateToGoal(gs,gi,m,Math.min(advanceBudget,requested),"base");
-      advanceBudget-=used;basePool-=used;monthPoolUsed[gi]+=used;
+      advanceBudget-=used;basePool-=used;monthPoolUsed[gi]+=used;creditFloor(gi,used,m);
       advanceAllocationData[gi][m]=used;ledger.advanceAssigned+=used;
     }
 
     for(const [parent,series] of recurringBoost){
       let directed=series[m];
       const paid=Math.min(directed,deficitCarry);directed-=paid;deficitCarry-=paid;
-      const deferredWant = needIncomplete() && goalState.some(gs=>gs.recurringParent===parent&&gs.group==="Wants");
+      const deferredWant = (needIncomplete()||!floorReady()) && goalState.some(gs=>gs.recurringParent===parent&&gs.group==="Wants");
       if(deferredWant){
         adjustmentRows[m].filter(row=>row.destination===parent&&row.amount>0).forEach(row=>{row.destination=parent+" → shared funds (Needs first)";});
         cashflowPool+=directed;continue;
@@ -2549,13 +2600,14 @@ function buildSingleDeadlineGoalProjectionModel(minMonths = 18, maxMonths = 48, 
     goalState.forEach((gs, gi) => {
       let boost = goalBoost[gs.name][m] || 0;
       const paid = Math.min(boost, deficitCarry); boost -= paid; deficitCarry -= paid;
-      const deferredWant = gs.group === "Wants" && needIncomplete();
+      const deferredWant = gs.group === "Wants" && (needIncomplete()||!floorReady());
       if (deferredWant && boost > 0) {
         adjustmentRows[m].filter(row=>row.destination===gs.name&&row.amount>0).forEach(row=>{row.destination=gs.name+" → shared funds (Needs first)";});
       }
       const used = !deferredWant && m >= gs.startMo && !isForecastSatisfied(gs,m)
         ? allocateToGoal(gs, gi, m, boost, "cashflow", targetCapForMonth(gs,m)) : 0;
       monthPoolUsed[gi] += used;
+      creditFloor(gi,m>0?used:0,m);
       cashflowPool += boost - used;
     });
 
@@ -2638,9 +2690,21 @@ function buildSingleDeadlineGoalProjectionModel(minMonths = 18, maxMonths = 48, 
         });
       }
     };
+    if(floorIndex>=0&&!floorReady()){
+      // Immediate essential deadlines outrank the floor; do not fund Wants
+      // with claims or anticipated income while the real cash floor is short.
+      const urgent=goalItems().filter(({gs,gi})=>gi!==floorIndex&&gs.group==="Needs"&&gs.deadlineMo!==null&&gs.deadlineMo<=m+1&&m>=gs.startMo);
+      allocatePhase(urgent,gs=>gs.effectiveTarget,{required:false,monthly:false,spillover:true});
+      const gs=goalState[floorIndex];
+      const capacity=Math.max(0,basePool-conditionalBase)+(m>0?cashflowPool:0);
+      const requested=Math.min(capacity,Math.max(0,floorTarget-floorCash));
+      allocateFromForecastPool(gs,floorIndex,requested,gs.effectiveTarget,true);
+    }
     allocateGroup("Needs");
-    if (!needIncomplete()) allocateGroup("Wants");
-    ledger.wantsDeferredForNeeds = needIncomplete();
+    if (!needIncomplete()&&floorReady()) allocateGroup("Wants");
+    floorProgress[m]=floorCash;
+    ledger.wantsDeferredForFloor=!floorReady();
+    ledger.wantsDeferredForNeeds = needIncomplete()||!floorReady();
     ledger.reservedForFutureNeeds = ledger.wantsDeferredForNeeds ? Math.max(0,basePool+cashflowPool) : 0;
 
     ledger.carryOut = deficitCarry;
@@ -2648,6 +2712,7 @@ function buildSingleDeadlineGoalProjectionModel(minMonths = 18, maxMonths = 48, 
     ledger.unallocated = Math.max(0,basePool+cashflowPool);
     ledger.available = ledger.allocated + ledger.unallocated;
     surplusCarry=ledger.unallocated;
+    conditionalCarry=conditionalBase;
     monthLedger.push(ledger);
     unallocatedBaseData[m] = Math.max(0, basePool);
     unallocatedCashflowData[m] = Math.max(0, cashflowPool);
@@ -2678,6 +2743,7 @@ function buildSingleDeadlineGoalProjectionModel(minMonths = 18, maxMonths = 48, 
       allocationData[from][m]-=amount;allocationData[to][m]+=amount;
     };
     for(let m=0;m<MONTHS;m++){
+      if(floorProgress[m]<floorTarget-.005)continue;
       for(const {gs:want,gi:w} of wants){
         if(m<want.startMo || (want.recurringParent && m>want.recurringCutoffMo))continue;
         // Spend money already carried in this month if the same dollars
@@ -2741,7 +2807,7 @@ function buildSingleDeadlineGoalProjectionModel(minMonths = 18, maxMonths = 48, 
       gs.saved=saved;
     });
     monthLedger.forEach((l,m)=>{
-      l.wantsDeferredForNeeds=false;
+      l.wantsDeferredForNeeds=!!l.wantsDeferredForFloor;
       l.reservedForFutureNeeds=goalState.some((gs,i)=>gs.group==="Needs" && progressDollars[i][m]<gs.effectiveTarget-.005)?Math.max(0,l.unallocated):0;
     });
   }
@@ -2752,6 +2818,7 @@ function buildSingleDeadlineGoalProjectionModel(minMonths = 18, maxMonths = 48, 
     goalState,
     MONTHS,
     needsOnTrack,
+    emergencyFloor:{...floorStatus,progress:floorProgress,readyAt:floorTarget?floorProgress.findIndex(n=>n>=floorTarget-.005):0},
     pendingClaimsForPlan: depForTimeline.claimReceivableForGoals || 0,
     labels,
     fullLabels,
@@ -4361,7 +4428,7 @@ async function persistGoalsToExcel(options = {}) {
 
   try {
     setGoalsAutoSaveStatus("Saving...");
-    const liveManaged = (await readBudgetSetupRange('AK2:AM2')).values?.[0] || [];
+    const liveManaged = (await readBudgetSetupRange('AK2:AN2')).values?.[0] || [];
     if (typeof FinTaxStore !== 'undefined') {
       const liveTax = FinTaxStore.parse(liveManaged[0]);
       if (liveTax.pendingGoal || Number(liveTax.revision || 0) !== goalsTaxRevision) {
@@ -4375,11 +4442,20 @@ async function persistGoalsToExcel(options = {}) {
       { sheetName: "Budget Setup", rangeAddress: GOALS_RANGE, values: buildGoalsSaveValues() },
       { sheetName: "Budget Setup", rangeAddress: "AG2:AG2", values: [[JSON.stringify(Object.fromEntries(goalsData.map(goal => [goal.name, goal.group === "Needs" ? "Needs" : "Wants"])) )]] }
     ];
+    const emergency=goalsData.find(g=>accountKey(g.name)==="emergency fund" && g.safetyFloor!==undefined);
+    const changedFloor=emergency && Number(emergency.safetyFloor)!==readEmergencyFloorCell(loadedEmergencyFloorCell);
+    const liveFloor=String(liveManaged[3]??"");
+    if(changedFloor){
+      if(liveFloor!==loadedEmergencyFloorCell)throw Error("Emergency safety floor changed on another device. Reload before saving.");
+      if(liveFloor){let known=false;try{known=JSON.parse(liveFloor)?.kind==="emergency-safety-floor";}catch{}if(!known)throw Error("Budget Setup AN2 is already in use; safety floor could not be saved.");}
+      updates.push({sheetName:"Budget Setup",rangeAddress:"AN2:AN2",values:[[JSON.stringify({kind:"emergency-safety-floor",amount:Number(emergency.safetyFloor)})]]});
+    }
     if (includeBoosts) {
       incomeBoosts = _normaliseIncomeBoosts(incomeBoosts, true);
       updates.push({ sheetName: "Budget Setup", rangeAddress: BOOSTS_RANGE, values: [[JSON.stringify(incomeBoosts)]] });
     }
     await writeExcelRanges(updates);
+    if(changedFloor)loadedEmergencyFloorCell=JSON.stringify({kind:"emergency-safety-floor",amount:Number(emergency.safetyFloor)});
     if (includeBoosts) incomeBoostsDirty = false;
     // A refresh failure must not misreport already-confirmed writes as failed.
     try { await refreshGoalBudgetMetadataFromExcel(); }
