@@ -267,6 +267,7 @@ function compactGoalSetupRow(goal, idx) {
       <label>Monthly plan ($)<input type="number" min="0" step="0.01" value="${goal.monthlyAlloc}" onchange="updateCompactGoal(${idx}, 'monthlyAlloc', this.value)"></label>
       <label>Start<input type="date" value="${escapeHtml(goal.startDate || "")}" onchange="updateCompactGoal(${idx}, 'startDate', this.value)"></label>
       <label>Deadline<input type="date" value="${escapeHtml(goal.endDate || "")}" onchange="updateCompactGoal(${idx}, 'endDate', this.value)"></label>
+      ${goal.safetyFloor!==undefined?`<label>Emergency safety floor ($)<input type="number" min="0" max="${goal.target}" step="0.01" value="${emergencyFloorValue(goal)}" onchange="updateCompactGoal(${idx}, 'safetyFloor', this.value)"><small>Part of target; use 0 to disable. Saved only with Save plan.</small></label>`:''}
       <label>Buffer (%)<input type="number" min="0" max="100" value="${goal.goalBuffer || 0}" onchange="updateCompactGoal(${idx}, 'goalBuffer', this.value)"></label>
       <label><input type="checkbox" ${goal.priority ? "checked" : ""} onchange="updateCompactGoal(${idx}, 'priority', this.checked ? 1 : 0)">Fund before other priorities in this group</label>
       <label>Notes<input value="${escapeHtml(goal.notes || "")}" onchange="updateCompactGoal(${idx}, 'notes', this.value)"></label>
@@ -374,9 +375,9 @@ function updateCompactAllocationSummary() {
 function updateCompactGoal(idx, field, raw) {
   const goal = goalsData[idx];
   let value = raw;
-  if (["target", "monthlyAlloc", "goalBuffer", "priority"].includes(field)) {
+  if (["target", "monthlyAlloc", "goalBuffer", "priority", "safetyFloor"].includes(field)) {
     value = Number(raw);
-    if (!Number.isFinite(value) || value < 0 || (field === "target" && value <= 0) || (field === "goalBuffer" && value > 100)) { renderCompactGoalsPage(); return; }
+    if (!Number.isFinite(value) || value < 0 || (field === "target" && value <= 0) || (field === "goalBuffer" && value > 100) || (field==="safetyFloor" && value>goal.target)) { renderCompactGoalsPage(); return; }
   }
   if (field === "name") {
     value = String(raw).trim();

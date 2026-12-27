@@ -98,7 +98,7 @@ function renderClarityPage() {
   const today=toDateInputValue(new Date());
   const container=document.getElementById('goalsContainer');
   container.innerHTML=`<nav class="gc-tabs" aria-label="Goal views"><button data-goal-tab="overview" onclick="switchGoalView('overview')">Overview</button><button data-goal-tab="monthly" onclick="switchGoalView('monthly')">Monthly plan</button><button data-goal-tab="settings" onclick="switchGoalView('settings')">Settings</button></nav>
-  <div data-goal-view="overview"><div id="compactGoalSummary"></div><div id="gcOverall" aria-live="polite"></div><div id="goalInsights"></div><div class="gc-section-head"><div><h2>Your goals</h2><p>Needs and their buffers are protected by their deadlines; safe surplus can fund Wants. Suggestions redistribute assignments in preview only.</p></div><button class="btn-primary" onclick="compactSmartAssign()">Suggest assignments</button></div><div id="compactAssignTotal" class="gc-note"></div><div id="compactGoalRows">${clarityGroupedGoalCards()}</div></div>
+  <div data-goal-view="overview"><div id="compactGoalSummary"></div><div id="gcOverall" aria-live="polite"></div><div id="gcSafetyFloor" aria-live="polite"></div><div id="goalInsights"></div><div class="gc-section-head"><div><h2>Your goals</h2><p>Needs and their buffers are protected by their deadlines; the emergency safety floor must be funded before new Wants. Suggestions redistribute assignments in preview only.</p></div><button class="btn-primary" onclick="compactSmartAssign()">Suggest assignments</button></div><div id="compactAssignTotal" class="gc-note"></div><div id="compactGoalRows">${clarityGroupedGoalCards()}</div></div>
   <div data-goal-view="monthly" hidden><section class="gc-panel"><div class="gc-section-head"><div><h2>Where each month’s money goes</h2><p>Received savings can be assigned today; early salary stays in its salary month. Future income is estimated.</p></div><label>Show<select id="gcHorizon" onchange="renderClarityMonthly(goalClarityModel)"><option value="12">12 months</option><option value="24">24 months</option><option value="60">Full forecast</option></select></label></div><div id="compactGoalTimeline"></div></section></div>
   <div data-goal-view="settings" hidden><section class="gc-panel"><h2>Funding accounts</h2><p>Only selected savings accounts fund this plan.</p><div class="cg-accounts">${allAccounts.filter(a=>a.type==='Savings').map(a=>`<label><input type="checkbox" value="${escapeHtml(a.name)}" ${goalSavingsAccts.includes(a.name)?'checked':''} onchange="toggleGoalAccount(this)">${escapeHtml(a.name)} <strong>${formatCurrency(savingsBalances[a.name]||0)}</strong></label>`).join('')}</div></section>
   <section class="gc-panel"><h2>Forecast adjustments</h2><p>Expected bonuses and changes to future saving capacity. Pending claims are not automatically included.</p><div id="compactAdjustments"></div></section>
@@ -111,6 +111,9 @@ function renderClarityPage() {
 function renderClarityForecast() {
   const dep=computeDeployableBalance(),cash=clarityCash(dep),model=buildGoalProjectionModel(18,60);goalClarityModel=model;
   const rows=clarityGoalRows(model);
+  const floor=emergencyFloorStatus(dep),floorHost=document.getElementById('gcSafetyFloor');
+  if(floorHost)floorHost.innerHTML=floor.target>0?`<section class="gc-panel"><h3>Emergency fund safety floor</h3><div class="gc-ledger-row"><span>Received cash assigned toward safety floor</span><b>${formatCurrency(floor.funded)} / ${formatCurrency(floor.target)}</b></div><div class="gc-progress"><span style="width:${Math.min(100,100*floor.funded/floor.target)}%"></span></div><p>${floor.gap>.005?formatCurrency(floor.gap)+' still needed. New Wants funding and spending room are restricted until the floor is funded.':'Safety floor funded. Wants may receive safe surplus.'} ${model.emergencyFloor.readyAt>=0?'Forecast floor reached: '+escapeHtml(model.monthLabel(model.emergencyFloor.readyAt,true))+'.':'Floor not reached within forecast.'} This is part of the emergency fund target, not extra savings. Pending claims and past spending do not count.</p></section>`:'';
+
   document.getElementById('compactGoalSummary').innerHTML=clarityCashHTML(dep);
   const short=rows.filter(r=>r.gap>=.01),unknown=rows.filter(r=>r.unknown);
   document.getElementById('gcOverall').innerHTML=`<div class="gc-status ${cash.free<-.005||short.length?'attention':''}"><b>${cash.free<-.005?'Your assignments exceed available goal funds':short.length?`${short.length} goal${short.length===1?' needs':'s need'} attention`:unknown.length?'Some deadlines need checking':'Your goals are forecast on track'}</b><span>${cash.free<-.005?`Reduce assignments by ${formatCurrency(-cash.free)}.`:short.length?short.map(r=>`${escapeHtml(r.name)}: ${formatCurrency(r.gap)} projected shortfall`).join(' · '):'Based on your current income estimate, budgets and adjustments. Future money is not guaranteed.'}</span></div>`;
@@ -199,7 +202,7 @@ function renderClarityMonthly(model) {
     model.goalState.forEach((g,i)=>{const n=compactMoney(parts[i]+(m===0?Number(g.manualAssigned||0):0));if(n>.005)html+=`<div class="gc-ledger-row"><span>${escapeHtml(g.name)}${g.insuranceMilestones?'<small>Includes renewals as their saving windows open</small>':''}${model.advanceAllocationData?.[i]?.[m]>.005?'<small>Includes '+formatCurrency(model.advanceAllocationData[i][m])+' assigned in advance</small>':''}</span><b>${formatCurrency(n)}</b></div>`;});
     html+=`<div class="gc-ledger-row"><span>${ledger.reservedForFutureNeeds>.005?'Reserved for unfinished Needs · carried forward':'Unallocated · carried forward'}</span><b>${formatCurrency(parts.at(-1))}</b></div><div class="gc-ledger-row total"><span>${unbacked>.005?'Total planned (includes unfunded)':'Total'}</span><b>${formatCurrency(compactMoney(allocated+opening+parts.at(-1)))}</b></div></div></div></details>`;
   }
-  document.getElementById('compactGoalTimeline').innerHTML=html+'</div><p class="gc-note">The same forecast powers the goal cards and this monthly split. Cashflow additions first cover cash shortfalls. Wants can receive flexible funds earlier only if every buffered Need and recurring payment remains covered by its deadline. Future recurring Needs keep separate saving windows. Wants-directed additions join shared funding while Needs are unfinished. Unused funds roll into the next month; they are not new income. Only add adjustments for money not already recorded. Amounts are rounded together so displayed totals reconcile. Insurance and annual property tax contributions include renewals in the earliest unpaid payment year and following year only; they do not increase the next-payment target.</p>';
+  document.getElementById('compactGoalTimeline').innerHTML=html+'</div><p class="gc-note">The same forecast powers the goal cards and this monthly split. Cashflow additions first cover cash shortfalls. Wants can receive flexible funds earlier only after the emergency cash floor is forecast funded and every buffered Need and recurring payment remains covered by its deadline. Future recurring Needs keep separate saving windows. Wants-directed additions join shared funding while Needs are unfinished. Unused funds roll into the next month; they are not new income. Only add adjustments for money not already recorded. Amounts are rounded together so displayed totals reconcile. Insurance and annual property tax contributions include renewals in the earliest unpaid payment year and following year only; they do not increase the next-payment target.</p>';
 }
 renderCompactGoalsPage=renderClarityPage;
 renderGoalsPage=renderClarityPage;
@@ -213,7 +216,15 @@ compactSmartAssign=function(){
     const received=buildGoalProjectionModel(18,60,true);
     const strict=clarityRoundedParts(received.allocationBaseData.map(a=>a.slice(0,received.lastReceivedMonth+1).reduce((sum,n)=>sum+n,0)));
     const forecast=buildGoalProjectionModel(18,60);
-    if(!forecast.needsOnTrack)return strict;
+    const validateFloor=parts=>{
+      goalsData.forEach((g,i)=>{g.manualSaved=parts[i];});
+      if(emergencyFloorStatus().gap>.005){
+        // No suggestion may assign optional funds while the actual floor is short.
+        return parts.map((n,i)=>goalFundingGroup(goalsData[i])==="Wants"?0:n);
+      }
+      return parts;
+    };
+    if(!forecast.needsOnTrack)return validateFloor(strict);
     // Use the full forecast as a deadline certificate, but only earmark
     // money already received (plus claims). Never assign estimated income.
     const limit=Math.max(0,goalFundingReconciliation().assignable);
@@ -235,7 +246,7 @@ compactSmartAssign=function(){
     // exact representation before showing a suggestion, not just the
     // tentative monthly split; fall back if any Need is endangered.
     const checked=buildGoalProjectionModel(18,60);
-    return checked.needsOnTrack?rounded:strict;
+    return checked.needsOnTrack && (emergencyFloorStatus().gap<.005 || !rounded.some((n,i)=>n>.005&&goalFundingGroup(goalsData[i])==="Wants"))?rounded:validateFloor(strict);
   });
   goalsData.forEach((g,i)=>{g.manualSaved=parts[i];});
   renderClarityPage();updateCompactSaveStatus();
