@@ -1,0 +1,16 @@
+const assert=require('node:assert/strict');
+const E=require('../roadmap-engine');
+const plan={version:1,snapshotDate:'2025-01-01',figures:{ownOA:1000,ownSA:2000,ownMA:3000,partnerOA:4000,partnerSA:5000,partnerMA:6000,fintrackNetAssets:10000,homeEstimate:200000,mortgage:50000,stockReported:100,emergencyCash:2000},assumptions:{emergencyFloor:10000,takeHome:5000,partnerTemporary:500,baselineExpenses:3000,childcare:400,annualObligations:1200,childAccidentAnnual:240,childcareStress:400,instalmentsEnding:200,payoutAge:65,retirementMonthly:3000},goals:[],benefits:[],actions:[],coverage:[],bankRules:[]};
+const r=E.calculate(plan);
+assert.equal(r.cpf,21000);assert.equal(r.equity,150000);assert.equal(r.netWorth,181100);assert.equal(r.emergencyGap,8000);
+assert.deepEqual(r.scenarios,[['Conservative',1080],['Realistic',1480],['Optimistic',1680]]);
+assert.equal(E.calculate(plan,true,100).scenarios[1][1],1880);
+assert.deepEqual(r.retirement.map(x=>x.target),[360000,252000,180000]);
+assert.equal(E.calculate({...plan,figures:{...plan.figures,homeEstimate:null}}).netWorth,null);
+assert.equal(E.decode([['','']]),null);
+const values=E.encode(plan,null,0);const saved=E.decode(values);assert.equal(saved.revision,1);assert.deepEqual(saved.plan,plan);
+assert.throws(()=>E.encode(plan,saved,0),/another device/);
+assert.throws(()=>E.decode([['other','anything']]),/unrecognised/);
+assert.throws(()=>E.validate({...plan,figures:{...plan.figures,mortgage:-1}}));
+assert.equal(E.decode(E.encode(plan,saved,1)).revision,2);
+console.log('Roadmap calculation, missing values, privacy boundary payload, stale revision and round trip passed.');
