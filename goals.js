@@ -66,7 +66,7 @@ if (futureSalaryBudgetOverrideRaw !== null && futureSalaryBudgetOverrideRaw !== 
 // ─── Entry Point ──────────────────────────────────────────────────
 
 // Imported as a module by the dashboard to keep the Goals calculation isolated.
-window.calculateFinancePlanFromWorkbook = async function(workbook) {
+window.calculateFinancePlanFromWorkbook = async function(workbook, { dailyOverview = false } = {}) {
   const sheet = workbook.Sheets["Budget Setup"];
   const transactions = workbook.Sheets[CONFIG.sheetName];
   if (!sheet || !transactions) throw new Error("Goal budget data is unavailable.");
@@ -99,10 +99,34 @@ window.calculateFinancePlanFromWorkbook = async function(workbook) {
       nextSalary:next.salary,nextSalaryRecorded:next.recordedSalary>0,nextBudget:next.budget,
       nextAdjustment:next.adjustment,nextAvailable:next.available,nextDeficit:next.carryOut,
       nextMonth:model.fullLabels[1],salarySampleCount:historicalStats.salarySampleCount,
-      emergencyTarget,emergencySaved,emergencyDeadline:emergencyGoal?.endDate||""
+      emergencyTarget,emergencySaved,emergencyDeadline:emergencyGoal?.endDate||"",
+      ...(dailyOverview ? {daily:buildRoadmapDailyOverview(position,model,reconciliation)} : {})
     };
   });
 };
+
+// Read-only daily view for the roadmap. No assignments or workbook cells are changed.
+function buildRoadmapDailyOverview(position, model, reconciliation) {
+  const now=new Date(), today=new Date(now.getFullYear(),now.getMonth(),now.getDate());
+  const budget=position.budgetPosition;
+  const recent=allTxForGoals.map((row,index)=>({row,index,date:parseExcelDate(row["Date"])}))
+    .filter(({row,date})=>date && date<=now && !["income","transfer"].includes(clean(row["Main Category"]).toLowerCase()) && getSignedAmount(row["Amount"])>0)
+    .sort((a,b)=>b.date-a.date||b.index-a.index).slice(0,4)
+    .map(({row,date})=>({date:date.toLocaleDateString("en-SG",{day:"numeric",month:"short"}),name:clean(row["Transaction"])||clean(row["Sub Category"])||"Expense",category:clean(row["Sub Category"]),amount:getSignedAmount(row["Amount"])}));
+  const goals=model.goalState.map((g,i)=>{
+    const target=Math.max(0,g.effectiveTarget), saved=Math.max(0,g.initialSaved), deadline=g.deadlineMo;
+    const funding=model.assignmentFunding[i]||{};
+    const conditional=Math.max(0,(funding.claims||0)+(funding.unbacked||0)+(funding.early||0));
+    const recurringRisk=g.insuranceGap>0.005||g.insuranceUnverified;
+    const covered=saved>=target-.005;
+    const projected=deadline!==null&&deadline>=0&&deadline<model.MONTHS ? model.progressDollars[i][deadline] : null;
+    const short=projected===null?null:Math.max(0,target-projected);
+    const risk=recurringRisk||(!covered&&(deadline!==null&&deadline<0||short>.005));
+    const status=recurringRisk?"Review recurring payments":risk?"Deadline or buffer at risk":conditional>.005?"Includes conditional funding":covered?"Funded in plan":deadline===null?"No deadline":projected===null?"Beyond forecast": "On track by month";
+    return {name:g.name,group:g.group,target,saved,conditional,status,risk,deadline:goalsData[i]?.endDate||"",covered:covered&&!risk&&!conditional};
+  }).sort((a,b)=>Number(b.group==="Needs")-Number(a.group==="Needs")||Number(b.risk)-Number(a.risk)||Number(a.covered)-Number(b.covered)||(a.deadline||"9999").localeCompare(b.deadline||"9999"));
+  return {month:now.toLocaleDateString("en-SG",{month:"long",year:"numeric"}),floor:emergencyFloorStatus(position,goalAssignmentFunding(position)),budget,goals,recent,unassigned:reconciliation.free,cashAfterReserve:Math.max(0,position.deployable-reconciliation.protection.cashReserved),nextDeficit:model.monthLedger[1]?.carryOut,asOf:now.toISOString()};
+}
 
 async function loadGoalsPage(forceRefresh = false) {
   if (typeof compactPlanChanged === "function" && compactPlanChanged() &&
