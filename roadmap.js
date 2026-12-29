@@ -25,7 +25,7 @@ function renderRoadmap(){
  const focusTitle=!hasProgress?'Set an emergency savings floor':d.emergencyGap>0?'Rebuild your emergency fund':'Protect your savings and build wealth';
  const focusBody=!hasProgress?'Enter your cash-backed savings and initial target to track your first milestone.':d.emergencyGap>0?'Prioritise essentials, settle upcoming bills and pause unnecessary purchases.':'Keep the safety floor intact while funding protection, family needs and future goals.';
  el('rmDate').textContent='Planning snapshot · '+p.snapshotDate+' · Actuals and forecasts are separate';
- el('rmFocus').innerHTML='<span class="rm-tag">Your next move</span><h2>'+esc(focusTitle)+'</h2><p class="rm-muted">'+esc(focusBody)+'</p>'+(hasProgress?'<div class="rm-progress"><div class="rm-progress-label"><span>Initial emergency floor</span><strong>'+esc(shortMoney(f.emergencyCash))+' / '+esc(shortMoney(a.emergencyFloor))+'</strong></div><div class="rm-track" role="progressbar" aria-label="Emergency safety floor" aria-valuemin="0" aria-valuemax="100" aria-valuenow="'+Math.round(progress)+'"><div class="rm-fill" style="width:'+progress+'%"></div></div><span class="rm-gap">'+(d.emergencyGap>0?esc(shortMoney(d.emergencyGap))+' to go · '+Math.round(progress)+'% funded':'Initial floor reached')+'</span></div>':'');
+ el('rmFocus').innerHTML='<span class="rm-tag">Snapshot priority</span><h2>'+esc(focusTitle)+'</h2><p class="rm-muted">'+esc(focusBody)+'</p>'+(hasProgress?'<div class="rm-progress"><div class="rm-progress-label"><span>Initial emergency floor</span><strong>'+esc(shortMoney(f.emergencyCash))+' / '+esc(shortMoney(a.emergencyFloor))+'</strong></div><div class="rm-track" role="progressbar" aria-label="Emergency safety floor" aria-valuemin="0" aria-valuemax="100" aria-valuenow="'+Math.round(progress)+'"><div class="rm-fill" style="width:'+progress+'%"></div></div><span class="rm-gap">'+(d.emergencyGap>0?esc(shortMoney(d.emergencyGap))+' to go · '+Math.round(progress)+'% funded':'Initial floor reached')+'</span></div>':'');
  const nextYear=Number(p.snapshotDate.slice(0,4))+1;
  const stages=[
    {when:'Now · '+nextYear,title:'Stabilise',items:['Protect essentials and rebuild the emergency floor','Verify insurance and child benefits','Avoid new unnecessary instalments']},
@@ -93,7 +93,60 @@ async function saveRoadmap(){
  finally{el('rmImport').disabled=false;}
 }
 function initRoadmap(){
- initGlobalNav();el('rmImport').addEventListener('click',applyRoadmap);el('rmSave').addEventListener('click',saveRoadmap);el('rmReload').addEventListener('click',loadRoadmap);
+ initGlobalNav();el('rmImport').addEventListener('click',applyRoadmap);el('rmSave').addEventListener('click',saveRoadmap);el('rmReload').addEventListener('click',async()=>{await loadRoadmap();await refreshDailyOverview();});
  el('rmPartner').addEventListener('change',renderRoadmap);el('rmExtras').addEventListener('input',renderRoadmap);
- loadRoadmap();
+ el('dailyRefresh').addEventListener('click',refreshDailyOverview);
+ el('dailyRefresh').disabled=true;
+ loadRoadmap().finally(refreshDailyOverview);
+ // Refresh once when an open page crosses into a new Singapore day, not on every tab switch.
+ document.addEventListener('visibilitychange',()=>{if(!document.hidden&&dailyLoadedDay&&dailyLoadedDay!==dailyDay())refreshDailyOverview();});
+ setInterval(()=>{if(!document.hidden&&dailyLoadedDay&&dailyLoadedDay!==dailyDay())refreshDailyOverview();},60000);
+}
+
+// Read-only overview, refreshed from the current workbook. Remains independent
+// of the manually edited planning snapshot below it.
+let dailyInFlight=false,dailyLoadedDay='';
+const dailyDay=()=>new Date().toLocaleDateString('en-SG',{timeZone:'Asia/Singapore'});
+const dailyMoney=n=>Number.isFinite(n)?new Intl.NumberFormat('en-SG',{style:'currency',currency:'SGD',maximumFractionDigits:0}).format(n):'—';
+function dailyBar(label,used,target,caption,tone=''){
+ const pct=target>0?Math.max(0,Math.min(100,used/target*100)):used>0?100:0;
+ return '<div class="daily-item"><div class="daily-label"><b>'+esc(label)+'</b><span>'+esc(dailyMoney(used))+' / '+esc(dailyMoney(target))+'</span></div><div class="daily-track" role="progressbar" aria-label="'+esc(label)+'" aria-valuemin="0" aria-valuemax="100" aria-valuenow="'+Math.round(pct)+'"><div class="daily-fill '+tone+'" style="width:'+pct+'%"></div></div><div class="daily-sub '+(tone==='risk'?'daily-risk':'')+'">'+esc(caption)+'</div></div>';
+}
+function renderDailyOverview(d){
+ const b=d.budget, floor=d.floor, over=[...b.bills.rows,...b.monthly.rows].filter(r=>r.over>.005).sort((a,b)=>b.over-a.over);
+ const needs=d.goals.filter(g=>g.group==='Needs'&&!g.covered), atRisk=needs.find(g=>g.risk||g.conditional>.005);
+ const advice=[];
+ if(d.unassigned<-.005)advice.push('Review goal assignments: allocated funds exceed available planning funds by '+dailyMoney(-d.unassigned)+'. <a href="goals.html">Review Goals</a>.');
+ if(floor.target>0&&floor.gap>.005)advice.push('Rebuild emergency savings: '+dailyMoney(floor.gap)+' to the protected floor. Defer new discretionary commitments.');
+ if(floor.target<=0)advice.push('Set or verify an emergency safety floor before committing extra cash.');
+ if(over.length)advice.push('Check '+esc(over[0].category)+' — '+dailyMoney(over[0].over)+' over budget. <a href="monthly-budget.html">Review Budget</a>.');
+ if(atRisk)advice.push('Check funding and due date for '+esc(atRisk.name)+'. <a href="goals.html">Review forecast</a>.');
+ if(!advice.length&&d.nextDeficit>.005)advice.push('Review next month’s projected shortfall before adding new spending.');
+ if(!advice.length&&needs.length)advice.push('Keep existing essential goals on track before adding new commitments.');
+ if(!advice.length)advice.push('Keep your safety floor intact. Review remaining budgets and planned obligations before investing or making new purchases.');
+ const headline=d.unassigned<-.005?'Reconcile your funding':floor.target>0&&floor.gap>.005?'Focus on rebuilding your safety net':floor.target<=0?'Set your safety floor':over.length||atRisk?'Review the items that need attention':'Keep the plan on track';
+ el('dailyAdvice').innerHTML='<div class="daily-summary">'+esc(headline)+'</div><ul class="daily-next">'+advice.slice(0,3).map(a=>'<li><span>'+a+'</span></li>').join('')+'</ul>'+(floor.target>0?dailyBar('Cash-backed emergency floor',floor.funded,floor.target,floor.gap>.005?dailyMoney(floor.gap)+' to go':'Initial floor reached',floor.gap>.005?'warn':''):'');
+ el('dailyBudgetTitle').textContent=d.month+' budget';
+ const budgetBar=(label,s)=>dailyBar(label,s.spent,s.allocated,s.balance<-.005?dailyMoney(-s.balance)+' over budget':dailyMoney(s.balance)+' remaining in budget',s.balance<-.005?'risk':'');
+ el('dailyBudget').innerHTML=budgetBar('Bills',b.bills)+budgetBar('Monthly expenses',b.monthly)+(over.length?'<details class="daily-more"><summary>'+over.length+' categories over budget</summary>'+over.map(r=>budgetBar(r.category,r)).join('')+'</details>':'<p class="daily-sub daily-section-label">No category overspend recorded.</p>')+'<p class="daily-sub">Budget left is not necessarily cash available to spend.</p>';
+ // The forecast state uses the same goal progress and funding treatment as Goals.
+ const goalBar=g=>dailyBar(g.name,g.saved,g.target,g.group+' · '+g.status+(g.deadline?' · Due '+g.deadline:''),g.risk?'risk':g.conditional>.005?'warn':'');
+ let active=d.goals.filter(g=>!g.covered), done=d.goals.filter(g=>g.covered);
+ el('dailyGoals').innerHTML=(active.length?active.slice(0,4).map(goalBar).join(''):'<p class="daily-sub">No unfinished goals in the saved plan.</p>')+(active.length>4?'<details class="daily-more"><summary>'+ (active.length-4)+' more ongoing goals</summary>'+active.slice(4).map(goalBar).join('')+'</details>':'')+(done.length?'<details class="daily-more"><summary>'+done.length+' funded goals</summary>'+done.map(goalBar).join('')+'</details>':'')+'<p class="daily-sub">Goal bars include recorded progress; deadline status is a monthly projection, not a guarantee.</p>';
+ el('dailyRecent').innerHTML=d.recent.length?d.recent.map(r=>'<div class="daily-item"><div><b>'+esc(r.name)+'</b><div class="daily-sub">'+esc(r.date)+(r.category?' · '+esc(r.category):'')+'</div></div><strong>'+esc(dailyMoney(r.amount))+'</strong></div>').join(''):'<p class="daily-sub">No recent recorded spending found.</p>';
+ el('dailyStatus').textContent='Updated '+new Date(d.asOf).toLocaleString('en-SG',{timeZone:'Asia/Singapore',dateStyle:'medium',timeStyle:'short'})+' SGT · Saved Fintrack records';
+ el('dailyBody').hidden=false;
+}
+async function refreshDailyOverview(){
+ if(dailyInFlight)return;
+ dailyInFlight=true;el('dailyRefresh').disabled=true;el('dailyBody').hidden=true;el('dailyStatus').textContent='Reading latest saved Fintrack records…';
+ try{
+  const workbook=XLSX.read(await downloadExcelFile(true),{type:'array'});
+  await Promise.all([import('./insurance-engine.js?v=month-overrides-1'),import('./tax-engine.js?v=tax-2'),import('./tax-storage.js?v=tax-2'),import('./property-tax-engine.js?v=1'),import('./property-tax-storage.js?v=1')]);
+  await import('./goals.js?v=daily-overview-1');
+  const result=await window.calculateFinancePlanFromWorkbook(workbook,{dailyOverview:true});
+  if(!result.daily)throw Error('Daily overview unavailable.');
+  renderDailyOverview(result.daily);dailyLoadedDay=dailyDay();
+ }catch(e){el('dailyStatus').textContent='Daily overview unavailable. Refresh to retry; no financial records were changed.';console.error('Daily overview failed',e);}
+ finally{dailyInFlight=false;el('dailyRefresh').disabled=false;}
 }
