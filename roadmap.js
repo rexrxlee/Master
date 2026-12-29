@@ -19,10 +19,25 @@ function renderRoadmap(){
  const p=roadmapState;if(!p){el('rmContent').hidden=true;return;}el('rmContent').hidden=false;
  const f=p.figures,a=p.assumptions;
  const d=RoadmapEngine.calculate(p,el('rmPartner').checked,Number(el('rmExtras').value)||0);
- el('rmDate').textContent='Snapshot as at '+p.snapshotDate+' · update inputs after each review.';
- el('rmCards').innerHTML=[['Estimated working family net worth',d.netWorth,'Excludes partner last-resort reserve; home is an area estimate'],['Combined CPF savings',d.cpf,'Restricted retirement, health and housing balances'],['Cash-backed emergency fund',f.emergencyCash,'Not the same as bank balances or pending claims'],['Emergency safety-floor gap',d.emergencyGap,'Part of the existing emergency target']].map(([l,v,n])=>'<div class="rm-kpi"><span>'+esc(l)+'</span><strong>'+esc(money(v))+'</strong><small>'+esc(n)+'</small></div>').join('');
+ const shortMoney=v=>v===null||v===undefined?'Not entered':new Intl.NumberFormat('en-SG',{style:'currency',currency:'SGD',maximumFractionDigits:0}).format(v);
+ const hasProgress=Number.isFinite(f.emergencyCash)&&Number.isFinite(a.emergencyFloor)&&a.emergencyFloor>0;
+ const progress=hasProgress?Math.max(0,Math.min(100,f.emergencyCash/a.emergencyFloor*100)):0;
+ const focusTitle=!hasProgress?'Set an emergency savings floor':d.emergencyGap>0?'Rebuild your emergency fund':'Protect your savings and build wealth';
+ const focusBody=!hasProgress?'Enter your cash-backed savings and initial target to track your first milestone.':d.emergencyGap>0?'Prioritise essentials, settle upcoming bills and pause unnecessary purchases.':'Keep the safety floor intact while funding protection, family needs and future goals.';
+ el('rmDate').textContent='Planning snapshot · '+p.snapshotDate+' · Actuals and forecasts are separate';
+ el('rmFocus').innerHTML='<span class="rm-tag">Your next move</span><h2>'+esc(focusTitle)+'</h2><p class="rm-muted">'+esc(focusBody)+'</p>'+(hasProgress?'<div class="rm-progress"><div class="rm-progress-label"><span>Initial emergency floor</span><strong>'+esc(shortMoney(f.emergencyCash))+' / '+esc(shortMoney(a.emergencyFloor))+'</strong></div><div class="rm-track" role="progressbar" aria-label="Emergency safety floor" aria-valuemin="0" aria-valuemax="100" aria-valuenow="'+Math.round(progress)+'"><div class="rm-fill" style="width:'+progress+'%"></div></div><span class="rm-gap">'+(d.emergencyGap>0?esc(shortMoney(d.emergencyGap))+' to go · '+Math.round(progress)+'% funded':'Initial floor reached')+'</span></div>':'');
+ const nextYear=Number(p.snapshotDate.slice(0,4))+1;
+ const stages=[
+   {when:'Now · '+nextYear,title:'Stabilise',items:['Protect essentials and rebuild the emergency floor','Verify insurance and child benefits','Avoid new unnecessary instalments']},
+   {when:'Next · '+(nextYear+1)+' onward',title:'Build wealth',items:['Complete the full emergency and household reserves','Fund lifestyle and education goals sustainably','Invest gradually once cash flow is stable']},
+   {when:'Later · age 55–60',title:'Financial freedom',items:['Prepare for education and mortgage milestones','Aim for the option to retire at 55','Use 58–60 as a more conservative alternative']}
+ ];
+ el('rmTimeline').innerHTML=stages.map(s=>'<li class="rm-stage"><span class="rm-dot" aria-hidden="true"></span><small>'+esc(s.when)+'</small><h3>'+esc(s.title)+'</h3><ul>'+s.items.map(x=>'<li>'+esc(x)+'</li>').join('')+'</ul></li>').join('');
+ el('rmCards').innerHTML=[['Estimated net worth',d.netWorth],['Combined CPF',d.cpf],['Cash-backed emergency savings',f.emergencyCash]].map(([label,value])=>'<span>'+esc(label)+'<strong>'+esc(money(value))+'</strong></span>').join('');
  el('rmAssets').innerHTML=table(['Snapshot item','Amount','Status'],[['Fintrack net assets',money(f.fintrackNetAssets),'Reported net assets, includes claims / child balances'],['CPF — primary earner',money(d.own),'Reported'],['CPF — partner',money(d.partner),'Reported'],['Home estimate',money(f.homeEstimate),'Unverified valuation'],['Outstanding mortgage',money(f.mortgage),'Reported liability'],['Home equity',money(d.equity),'Estimate'],['Stocks',money(f.stockReported),'Reported amount, not market value']]);
- el('rmCash').innerHTML=table(['Scenario','Monthly capacity','12 months, illustrative'],d.scenarios.map(([name,value])=>[name,money(value),money(value===null?null:value*12)]));
+ el('rmOutlookNote').textContent=(el('rmPartner').checked?'Temporary partner income included':'Single-income baseline')+' · before new goals and investing.';
+ const maxScenario=Math.max(1,...d.scenarios.map(([,value])=>Number.isFinite(value)?Math.abs(value):0));
+ el('rmCash').innerHTML=d.scenarios.map(([name,value])=>{const tone=name.toLowerCase();const width=Number.isFinite(value)?Math.abs(value)/maxScenario*100:0;return '<div><div class="rm-bar-label '+tone+'"><span>'+esc(name)+'</span><strong>'+esc(shortMoney(value))+'</strong></div><div class="rm-bar-track" aria-hidden="true"><div class="rm-bar-fill '+tone+(value<0?' deficit':'')+'" style="width:'+width+'%"></div></div></div>';}).join('');
  el('rmIncome').textContent='Monthly income used: '+money(d.monthlyIncome)+'. Capacity is before new discretionary goals and investing; existing annual obligations and the proposed child accident premium are included. No bonus or salary increase assumed.';
  el('rmRetirement').innerHTML=table(['Retirement age','Bridge years','Bridge fund in today’s dollars'],d.retirement.map(r=>[r.age,r.bridgeYears??'Unknown',money(r.target)]));
  el('rmGoals').innerHTML=table(['Goal / expense','Target / provision','Treatment','Notes'],p.goals);
@@ -31,9 +46,10 @@ function renderRoadmap(){
  el('rmBank').innerHTML=table(['Product','Use / rule','Notes'],p.bankRules);
  el('rmActions').replaceChildren(...p.actions.map((row,i)=>{
    const label=document.createElement('label');label.className='rm-check';
-   const check=document.createElement('input');check.type='checkbox';check.checked=!!row[2];check.addEventListener('change',()=>{roadmapState.actions[i][2]=check.checked;el('rmJson').value=JSON.stringify(roadmapState,null,2);markDirty();});
+   const check=document.createElement('input');check.type='checkbox';check.checked=!!row[2];check.addEventListener('change',()=>{roadmapState.actions[i][2]=check.checked;el('rmJson').value=JSON.stringify(roadmapState,null,2);el('rmActionCount').textContent=roadmapState.actions.filter(row=>row[2]).length+' of '+roadmapState.actions.length+' complete';markDirty();});
    const span=document.createElement('span');span.textContent=row[0]+' — '+row[1];label.append(check,span);return label;
  }));
+ el('rmActionCount').textContent=p.actions.filter(row=>row[2]).length+' of '+p.actions.length+' complete';
  el('rmNotes').textContent=p.notes||'';
 }
 async function sheetExists(){
