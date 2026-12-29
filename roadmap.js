@@ -119,16 +119,17 @@ function renderDailyOverview(d){
  if(d.unassigned<-.005)advice.push('Review goal assignments: allocated funds exceed available planning funds by '+dailyMoney(-d.unassigned)+'. <a href="goals.html">Review Goals</a>.');
  if(floor.target>0&&floor.gap>.005)advice.push('Rebuild emergency savings: '+dailyMoney(floor.gap)+' to the protected floor. Defer new discretionary commitments.');
  if(floor.target<=0)advice.push('Set or verify an emergency safety floor before committing extra cash.');
- if(over.length)advice.push('Check '+esc(over[0].category)+' — '+dailyMoney(over[0].over)+' over budget. <a href="monthly-budget.html">Review Budget</a>.');
  if(atRisk)advice.push('Check funding and due date for '+esc(atRisk.name)+'. <a href="goals.html">Review forecast</a>.');
+ // Keep minor category variances visible below without distracting from essential goals.
+ if(over.some(r=>r.over>=10)||b.total.over>.005)advice.push('Review '+esc(over[0]?.category||'monthly spending')+' — '+dailyMoney(over[0]?.over||b.total.over)+' over budget. <a href="monthly-budget.html">Review Budget</a>.');
  if(!advice.length&&d.nextDeficit>.005)advice.push('Review next month’s projected shortfall before adding new spending.');
  if(!advice.length&&needs.length)advice.push('Keep existing essential goals on track before adding new commitments.');
  if(!advice.length)advice.push('Keep your safety floor intact. Review remaining budgets and planned obligations before investing or making new purchases.');
- const headline=d.unassigned<-.005?'Reconcile your funding':floor.target>0&&floor.gap>.005?'Focus on rebuilding your safety net':floor.target<=0?'Set your safety floor':over.length||atRisk?'Review the items that need attention':'Keep the plan on track';
+ const headline=d.unassigned<-.005?'Reconcile your funding':floor.target>0&&floor.gap>.005?'Focus on rebuilding your safety net':floor.target<=0?'Set your safety floor':(over.some(r=>r.over>=10)||b.total.over>.005||atRisk)?'Review the items that need attention':'Keep the plan on track';
  el('dailyAdvice').innerHTML='<div class="daily-summary">'+esc(headline)+'</div><ul class="daily-next">'+advice.slice(0,3).map(a=>'<li><span>'+a+'</span></li>').join('')+'</ul>'+(floor.target>0?dailyBar('Cash-backed emergency floor',floor.funded,floor.target,floor.gap>.005?dailyMoney(floor.gap)+' to go':'Initial floor reached',floor.gap>.005?'warn':''):'');
  el('dailyBudgetTitle').textContent=d.month+' budget';
  const budgetBar=(label,s)=>dailyBar(label,s.spent,s.allocated,s.balance<-.005?dailyMoney(-s.balance)+' over budget':dailyMoney(s.balance)+' remaining in budget',s.balance<-.005?'risk':'');
- el('dailyBudget').innerHTML=budgetBar('Bills',b.bills)+budgetBar('Monthly expenses',b.monthly)+(over.length?'<details class="daily-more"><summary>'+over.length+' categories over budget</summary>'+over.map(r=>budgetBar(r.category,r)).join('')+'</details>':'<p class="daily-sub daily-section-label">No category overspend recorded.</p>')+'<p class="daily-sub">Budget left is not necessarily cash available to spend.</p>';
+ el('dailyBudget').innerHTML=budgetBar('Bills',b.bills)+budgetBar('Monthly expenses',b.monthly)+(over.length?'<details class="daily-more"><summary>'+over.length+(over.length===1?' category':' categories')+' over budget</summary>'+over.map(r=>budgetBar(r.category,r)).join('')+'</details>':'<p class="daily-sub daily-section-label">No category overspend recorded.</p>')+'<p class="daily-sub">Budget left is not necessarily cash available to spend.</p>';
  // The forecast state uses the same goal progress and funding treatment as Goals.
  const goalBar=g=>dailyBar(g.name,g.saved,g.target,g.group+' · '+g.status+(g.deadline?' · Due '+g.deadline:''),g.risk?'risk':g.conditional>.005?'warn':'');
  let active=d.goals.filter(g=>!g.covered), done=d.goals.filter(g=>g.covered);
