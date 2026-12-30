@@ -132,7 +132,7 @@ function buildRoadmapDailyOverview(position, model, reconciliation, policy=null)
     const status=recurringRisk?"Review recurring payments":risk?"Deadline or buffer at risk":conditional>.005?"Includes conditional funding":covered?"Funded in plan":deadline===null?"No deadline":projected===null?"Beyond forecast": "On track by month";
     const completionMonth=Number.isInteger(g.completedAt)&&g.completedAt>=0&&g.completedAt<model.MONTHS?g.completedAt:null;
     return {name:g.name,group:g.group,target,saved,conditional,status,risk,deadline:goalsData[i]?.endDate||"",covered:covered&&!risk&&!conditional,
-      recurring:!!g.recurringKind,cashBacked:Math.max(0,Math.min(target,saved-(funding.claims||0)-(funding.unbacked||0))),completionMonth,completionLabel:completionMonth===null?null:model.fullLabels[completionMonth],nextAllocation:Math.max(0,model.allocationData[i]?.[1]||0)};
+      recurring:!!g.recurringKind,taxManaged:!!goalsData[i]?.taxManaged,startDate:goalsData[i]?.startDate||"",endDate:goalsData[i]?.endDate||"",notes:goalsData[i]?.notes||"",cashBacked:Math.max(0,Math.min(target,saved-(funding.claims||0)-(funding.unbacked||0))),completionMonth,completionLabel:completionMonth===null?null:model.fullLabels[completionMonth],nextAllocation:Math.max(0,model.allocationData[i]?.[1]||0)};
   }).sort((a,b)=>Number(b.group==="Needs")-Number(a.group==="Needs")||Number(b.risk)-Number(a.risk)||Number(a.covered)-Number(b.covered)||(a.deadline||"9999").localeCompare(b.deadline||"9999"));
   const projection=policy?{
     income:historicalStats.avgMonthlyIncome,

@@ -18,11 +18,15 @@ function goalGroupedTableBodies(entries,render){
     return members.length?`<tbody aria-label="${group}"><tr class="gc-group-row"><th colspan="3" scope="rowgroup">${group}<small>${group==='Needs'?'Essential goals':'Lifestyle & optional goals'}</small></th></tr>${members.map(render).join('')}</tbody>`:'';
   }).join('');
 }
+function clarityCategories(){
+  const types=typeof JourneyEngine!=='undefined'?JourneyEngine.categories:[{id:'short',label:'Goals',detail:'Existing goals'}];
+  return types.map(type=>({...type,members:goalsData.map((g,i)=>({g,i})).filter(({g})=>(typeof JourneyEngine!=='undefined'?JourneyEngine.category(g,window.fintrackJourneyPolicy):'short')===type.id)})).filter(t=>t.members.length);
+}
 function clarityGroupedGoalCards(){
-  return ['Needs','Wants'].map(group=>{
-    const members=goalsData.map((g,i)=>({g,i})).filter(({g,i})=>goalDisplayGroup(g,i)===group);
-    return members.length?`<section class="gc-goal-section" aria-label="${group} goals"><h3>${group}<small>${group==='Needs'?'Essential goals':'Lifestyle & optional goals'}</small></h3><div class="gc-goal-grid">${members.map(({g,i})=>clarityGoalCard(g,i)).join('')}</div></section>`:'';
-  }).join('')||'<p>No goals yet. Add one in Settings.</p>';
+  return clarityCategories().map(type=>`<section class="gc-goal-section" aria-label="${escapeHtml(type.label)}"><h3>${escapeHtml(type.label)}<small>${escapeHtml(type.detail)}</small></h3><div class="gc-goal-grid">${type.members.map(({g,i})=>clarityGoalCard(g,i)).join('')}</div></section>`).join('')||'<p>No goals yet. Add one in Settings.</p>';
+}
+function clarityGroupedSettings(){
+ return clarityCategories().map(type=>`<section class="gc-goal-section" aria-label="${escapeHtml(type.label)} settings"><h3>${escapeHtml(type.label)}</h3>${type.members.map(({g,i})=>`<details class="gc-setting"><summary>${escapeHtml(g.name)} · ${escapeHtml(g.group||'Wants')}</summary>${compactGoalSetupRow(g,i)}</details>`).join('')}</section>`).join('');
 }
 function clarityCash(dep) {
   return {...goalFundingReconciliation(dep),reserved:compactMoney(ccOwed+dep.remainingBudget+dep.futureSalaryHold)};
@@ -84,9 +88,9 @@ function clarityCashHTML(dep) {
 function clarityGoalCard(goal,idx) {
   const recorded=compactRecordedForGoal(idx),assigned=compactTotalAssignedForGoal(idx);
   const long=window.fintrackJourneyPolicy?.longTerm?.find(t=>t.name===goal.name);
-  const milestone=long?`<p class="gc-note">Next milestone · illustrative ultimate target ${formatCurrency(long.ultimate)} · ${escapeHtml(long.due)}</p>`:"";
+  const milestone=long?`<div id="gcUltimate_${idx}" class="gc-ultimate"></div>`:"";
   return `<article class="gc-goal-card" id="compactGoal_${idx}"><div class="gc-goal-top"><div><span class="gc-eyebrow">${escapeHtml(goal.group||'Wants')} · ${escapeHtml(goal.urgency||'Medium')}</span><h3>${escapeHtml(goal.name)}</h3></div><span class="gc-pill" id="cgPill_${idx}">Checking</span></div>
-    ${milestone}<div id="gcNumbers_${idx}" class="gc-goal-numbers"></div><div class="gc-progress"><span id="cgBar_${idx}"></span></div><p class="gc-result" id="cgStatus_${idx}"></p>
+    <div id="gcNumbers_${idx}" class="gc-goal-numbers"></div><div class="gc-progress"><span id="cgBar_${idx}"></span></div><p class="gc-result" id="cgStatus_${idx}"></p>${milestone}
     <details class="gc-assign"><summary>Adjust assignment <b id="cgAssignedMetric_${idx}">${formatCurrency(assigned)}</b></summary><div class="gc-assign-input"><label>Assigned funds ($)<input id="gcCash_${idx}" type="number" min="0" step="0.01" value="${(+goal.manualSaved||0).toFixed(2)}" oninput="assignClarityCash(${idx},this.value)"></label><input hidden id="cgSlider_${idx}" value="${assigned}"><input hidden id="cgAmount_${idx}" value="${assigned}"></div>${recorded>0?`<p>${formatCurrency(recorded)} of earlier recorded progress is shown separately from assigned cash.</p>`:''}<p>Preview only until you save. This does not transfer money.</p></details>
     <details class="gc-details"><summary>${goal.insuranceManaged?'Premium checkpoints & forecast':goal.propertyTaxAnnual?'Tax checkpoints & forecast':'Forecast calculation'}</summary><div id="gcBreakdown_${idx}"></div></details></article>`;
 }
@@ -100,12 +104,12 @@ function renderClarityPage() {
   const today=toDateInputValue(new Date());
   const container=document.getElementById('goalsContainer');
   container.innerHTML=`<nav class="gc-tabs" aria-label="Goal views"><button data-goal-tab="overview" onclick="switchGoalView('overview')">Overview</button><button data-goal-tab="monthly" onclick="switchGoalView('monthly')">Monthly plan</button><button data-goal-tab="settings" onclick="switchGoalView('settings')">Settings</button></nav>
-  <div data-goal-view="overview"><div id="compactGoalSummary"></div><div id="gcOverall" aria-live="polite"></div><div id="gcSafetyFloor" aria-live="polite"></div>${typeof compactAnnualPlan==="function"?compactAnnualPlan():""}<div id="goalInsights"></div><div class="gc-section-head"><div><h2>Your goals</h2><p>Needs and their buffers are protected by their deadlines; the emergency safety floor must be funded before new Wants. Suggestions redistribute assignments in preview only.</p></div><button class="btn-primary" onclick="compactSmartAssign()">Suggest assignments</button></div><div id="compactAssignTotal" class="gc-note"></div><div id="compactGoalRows">${clarityGroupedGoalCards()}</div></div>
+  <div data-goal-view="overview"><div id="compactGoalSummary"></div><div id="gcOverall" aria-live="polite"></div><div id="gcSafetyFloor" aria-live="polite"></div>${typeof compactAnnualPlan==="function"?compactAnnualPlan():""}<div id="goalInsights"></div><div class="gc-section-head"><div><h2>Your goals</h2><p>Grouped by purpose and time horizon. Needs/Wants remain funding priorities; the emergency safety floor must be funded before new Wants. Suggestions are preview only.</p></div><button class="btn-primary" onclick="compactSmartAssign()">Suggest assignments</button></div><div id="compactAssignTotal" class="gc-note"></div><div id="compactGoalRows">${clarityGroupedGoalCards()}</div></div>
   <div data-goal-view="monthly" hidden><section class="gc-panel"><div class="gc-section-head"><div><h2>Where each month’s money goes</h2><p>Received savings can be assigned today; early salary stays in its salary month. Future income is estimated.</p></div><label>Show<select id="gcHorizon" onchange="renderClarityMonthly(goalClarityModel)"><option value="12">12 months</option><option value="24">24 months</option><option value="60">Full forecast</option></select></label></div><div id="compactGoalTimeline"></div></section></div>
   <div data-goal-view="settings" hidden><section class="gc-panel"><h2>Funding accounts</h2><p>Only selected savings accounts fund this plan.</p><div class="cg-accounts">${allAccounts.filter(a=>a.type==='Savings').map(a=>`<label><input type="checkbox" value="${escapeHtml(a.name)}" ${goalSavingsAccts.includes(a.name)?'checked':''} onchange="toggleGoalAccount(this)">${escapeHtml(a.name)} <strong>${formatCurrency(savingsBalances[a.name]||0)}</strong></label>`).join('')}</div></section>
   <section class="gc-panel"><h2>Forecast adjustments</h2><p>Expected bonuses and changes to future saving capacity. Pending claims are not automatically included.</p><div id="compactAdjustments"></div></section>
   <details class="gc-panel"><summary>Add a goal</summary><form class="cg-add-form" onsubmit="event.preventDefault();addCompactGoal(this)"><label>Goal name<input name="name" required maxlength="100"></label><label>Target ($)<input name="target" type="number" min="0.01" step="0.01" required></label><label>Start<input name="start" type="date" value="${today}" required></label><label>Deadline<input name="end" type="date" required></label><label>Priority<select name="urgency">${compactPriorityOptions('Medium')}</select></label><label>Group<select name="group">${compactGroupOptions('Wants')}</select></label><button type="submit" class="btn-primary">Add goal</button><p class="cg-form-message" role="status"></p></form></details>
-  <section class="gc-panel"><h2>Goal settings</h2>${goalsData.map((g,i)=>`<details class="gc-setting"><summary>${escapeHtml(g.name)}</summary>${compactGoalSetupRow(g,i)}</details>`).join('')}</section></div>
+  <section class="gc-panel"><h2>Goal settings</h2>${clarityGroupedSettings()}</section></div>
   <footer class="gc-save"><span id="goalsAutosaveStatus" role="status"></span><div><button id="compactResetPlan" class="btn-secondary" onclick="resetCompactPlan()">Reset preview</button><button id="compactSavePlan" class="btn-primary" onclick="saveCompactPlan()">Save plan</button></div></footer>`;
   renderIncomeBoostsPanel(document.getElementById('compactAdjustments'));
   switchGoalView(goalView);refreshCompactGoalForecast();updateCompactSaveStatus();
@@ -122,9 +126,18 @@ function renderClarityForecast() {
   document.getElementById('compactAssignTotal').textContent=`${formatCurrency(Math.max(0,cash.free))} unassigned after cashflow commitments (cash + pending claims). Needs first · suggested allocations are a preview until you save.`;
   rows.forEach(r=>{
     const goal=goalsData[r.idx];
-    const pill=document.getElementById(`cgPill_${r.idx}`);pill.textContent=cash.free<-.005?'Over-assigned':r.status;pill.classList.toggle('warning',cash.free<-.005||r.gap>=.01||r.unknown);
+    const long=window.fintrackJourneyPolicy?.longTerm?.find(t=>t.name===goal.name);
+    const cashBacked=Math.max(0,Math.min(r.target,r.state.initialSaved-(r.backing.claims||0)-(r.backing.unbacked||0)));
+    const conditional=(r.backing.claims||0)+(r.backing.unbacked||0)+(r.backing.early||0);
+    const status=typeof JourneyEngine!=='undefined'?JourneyEngine.milestoneStatus({target:r.target,cashBacked,conditional,risk:r.gap>=.01,unknown:r.unknown,deadline:goal.endDate,status:r.unknown?(goal.endDate?'Beyond forecast':'No deadline'):r.status}):{label:r.status,tone:r.gap>=.01?'red':'neutral'};
+    const pill=document.getElementById(`cgPill_${r.idx}`);pill.textContent=cash.free<-.005?'Over-assigned':status.label+(long?' · milestone':'');pill.classList.toggle('warning',cash.free<-.005||status.tone==='red'||status.tone==='warn');
+    const ultimateHost=document.getElementById(`gcUltimate_${r.idx}`);
+    if(long&&ultimateHost&&typeof JourneyEngine!=='undefined'){
+      const a=JourneyEngine.longStatus({target:r.target,cashBacked,conditional,risk:r.gap>=.01,unknown:r.unknown,deadline:goal.endDate,status:r.unknown?(goal.endDate?'Beyond forecast':'No deadline'):r.status},long);
+      ultimateHost.innerHTML=`<div class="gc-ultimate-title"><span>Illustrative ultimate target</span><b>${escapeHtml(a.ultimate.label)}</b></div><div class="gc-progress" role="progressbar" aria-label="${escapeHtml(goal.name)} ultimate target progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${Math.round(a.progress)}"><span style="width:${a.progress}%"></span></div><p>${formatCurrency(a.saved)} / ${formatCurrency(long.ultimate)} · ${escapeHtml(long.due)}</p><small>${escapeHtml(a.ultimate.detail)}${a.beyond>.005?' '+formatCurrency(a.beyond)+' beyond this milestone.':''}</small>`;
+    }
     const due=r.insurance?(r.state.recurringKind==='propertyTax'?'Annual December payments':'Separate premium deadlines'):goal.endDate?`By ${formatDateDisplay(goal.endDate)}`:'No deadline set';
-    document.getElementById(`gcNumbers_${r.idx}`).innerHTML=`<div><small>Assigned funds</small><b>${formatCurrency(r.assigned)}</b></div><div><small>Target${goal.goalBuffer?' incl. buffer':''}</small><b>${formatCurrency(r.target)}</b></div><div><small>Still to cover today</small><b>${formatCurrency(Math.max(0,r.target-r.now))}</b></div>`;
+    document.getElementById(`gcNumbers_${r.idx}`).innerHTML=`<div><small>Assigned funds</small><b>${formatCurrency(r.assigned)}</b></div><div><small>${long?'Next milestone':'Target'}${goal.goalBuffer?' incl. buffer':''}</small><b>${formatCurrency(r.target)}</b></div><div><small>Still to cover today</small><b>${formatCurrency(Math.max(0,r.target-r.now))}</b></div>`;
     document.getElementById(`cgBar_${r.idx}`).style.width=Math.min(100,100*r.now/Math.max(1,r.target))+'%';
     document.getElementById(`cgStatus_${r.idx}`).textContent=`${due} · ${r.insurance?(r.state.recurringKind==='propertyTax'?'Next tax payment':'Next premium cycle'): 'Projected by deadline'}: ${formatCurrency(r.projected)}${r.recorded?` · ${formatCurrency(r.recorded)} earlier recorded progress`:''}`;
     const line=(label,n)=>`<div class="gc-ledger-row"><span>${label}</span><b>${formatCurrency(n)}</b></div>`;

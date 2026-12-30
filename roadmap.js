@@ -97,10 +97,8 @@ function initRoadmap(){
  el('rmPartner').addEventListener('change',renderRoadmap);el('rmExtras').addEventListener('input',renderRoadmap);
  el('dailyRefresh').addEventListener('click',refreshDailyOverview);
  el('riskWatch').addEventListener('click',event=>{
-  if(!event.target.closest('[data-open-retirement]'))return;
-  el('riskPlanDetails').open=true;
-  if(!el('rmContent').hidden){el('riskRetirementDetails').open=true;el('riskRetirementDetails').scrollIntoView({block:'start'});}
-  else el('riskPlanDetails').scrollIntoView({block:'start'});
+  if(!event.target.closest('[data-open-target]'))return;
+  el('journeyPlans').parentElement.open=true;el('journeyPlans').scrollIntoView({block:'start'});
  });
  el('dailyAmounts').addEventListener('click',()=>{
   const button=el('dailyAmounts'),show=button.getAttribute('aria-pressed')!=='true';
@@ -128,15 +126,17 @@ function vfRing(pct,label,inner,tone){
  return '<div class="vf-ring" role="progressbar" aria-label="'+esc(label)+'" aria-valuemin="0" aria-valuemax="100" aria-valuenow="'+Math.round(pct)+'" style="--pct:'+pct+'%;--tone:'+tone+'"><div class="vf-ring-inner">'+inner+'</div></div>';
 }
 function vfGoalStatus(g){
- if(g.risk)return ['risk','Needs attention'];
+ if(g.risk)return ['risk','At risk'];
  if(g.conditional>.005)return ['warn','Conditional funding'];
  if(g.covered)return ['ok','Funded in plan'];
  if(g.status==='On track by month')return ['ok','Forecast on track'];
- return ['','Timing unassessed'];
+ if(g.status==='No deadline')return ['warn','Set deadline'];
+ if(g.status==='Beyond forecast')return ['','Beyond forecast'];
+ return ['','Not started'];
 }
 function vfGoalRow(g){
  const [tone,status]=vfGoalStatus(g),pct=vfPct(g.saved,g.target);
- return '<div class="vf-goal-row"><i class="vf-goal-dot '+tone+'" aria-hidden="true"></i><div class="vf-goal-copy"><b title="'+esc(g.name)+'">'+esc(g.name)+'</b><small>'+esc(status)+'</small></div><div class="vf-goal-progress"><div class="vf-goal-track" role="progressbar" aria-label="'+esc(g.name)+' recorded progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="'+Math.round(pct)+'"><div class="vf-goal-fill '+tone+'" style="width:'+pct+'%"></div></div><span class="vf-exact vf-goal-amount">'+esc(dailyMoney(g.saved))+' / '+esc(dailyMoney(g.target))+'</span>'+(g.deadline?'<span class="vf-exact vf-goal-amount">Due '+esc(g.deadline)+'</span>':'')+'</div></div>';
+ return '<div class="vf-goal-row"><i class="vf-goal-dot '+tone+'" aria-hidden="true"></i><div class="vf-goal-copy"><b title="'+esc(g.name)+'">'+esc(g.name)+'</b><small>'+esc(g.group||'Wants')+' · '+esc(status)+'</small></div><div class="vf-goal-progress"><div class="vf-goal-track" role="progressbar" aria-label="'+esc(g.name)+' recorded progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="'+Math.round(pct)+'"><div class="vf-goal-fill '+tone+'" style="width:'+pct+'%"></div></div><span class="vf-exact vf-goal-amount">'+esc(dailyMoney(g.saved))+' / '+esc(dailyMoney(g.target))+'</span>'+(g.deadline?'<span class="vf-exact vf-goal-amount">Due '+esc(g.deadline)+'</span>':'')+'</div></div>';
 }
 function vfBudgetGauge(label,s){
  const pct=vfPct(s.spent,s.allocated),risk=s.balance<-.005,warn=!risk&&pct>=85,known=s.allocated>0||s.spent>0;
@@ -145,7 +145,7 @@ function vfBudgetGauge(label,s){
  return '<div class="vf-gauge '+(risk?'risk':warn?'warn':'')+'">'+vfRing(pct,label+' budget used','<strong aria-hidden="true">'+(risk?'!':warn?'!':known?'✓':'—')+'</strong><small>used</small>',tone)+'<b>'+esc(label)+'</b><span class="vf-gauge-label">'+status+'</span><span class="vf-exact">'+esc(dailyMoney(s.spent))+' / '+esc(dailyMoney(s.allocated))+'</span></div>';
 }
 // The watchlist separates observed funding shortfalls from planning gaps.
-function buildRiskWatch(d){
+function buildRiskWatch(d,policy=null){
  const out=[],floor=d.floor,b=d.budget;
  if(floor.target>0&&floor.gap>.005)out.push({title:'Emergency fund',level:'red',status:'Funding gap',detail:'Cash-backed safety floor not yet reached.',href:'goals.html',amount:dailyMoney(floor.gap)+' to initial floor'});
  else if(floor.target<=0)out.push({title:'Emergency fund',level:'warn',status:'Needs a target',detail:'No protected safety floor set.',href:'goals.html'});
@@ -153,25 +153,28 @@ function buildRiskWatch(d){
  const risky=needs.filter(g=>g.risk),conditional=needs.filter(g=>!g.risk&&g.conditional>.005&& !/^emergency fund$/i.test(g.name.trim()));
  const affected=risky.length?risky:conditional;
  if(affected.length)out.push({title:'Essential goals',level:risky.length?'red':'warn',status:risky.length?'Deadline at risk':'Conditional funding',detail:affected.slice(0,2).map(g=>g.name).join(' · ')+(affected.length>2?' · and others':''),href:'goals.html'});
- // A named goal is evidence of a plan, not proof of adequate funding for university.
- const education=d.goals.filter(g=>/\b(education|university|tertiary|college|degree)\b/i.test(g.name));
- const educationRisk=education.find(g=>g.risk);
- const educationConditional=education.find(g=>g.conditional>.005);
- out.push({title:'Child education',level:educationRisk?'red':educationConditional?'warn':'neutral',status:educationRisk?'Deadline at risk':educationConditional?'Conditional funding':education.length?'Target unverified':'Planning gap',detail:educationRisk?educationRisk.name+' needs review.':educationConditional?educationConditional.name+' relies on conditional funds.':education.length?'Confirm local vs overseas university costs.':'No dedicated education goal found in Fintrack.',href:'goals.html'});
- // The saved bridge illustration is not a lifetime retirement projection.
- const retirement=d.goals.filter(g=>/\b(retirement|retire)\b/i.test(g.name));
- const retirementRisk=retirement.find(g=>g.risk),retirementConditional=retirement.find(g=>g.conditional>.005);
- out.push({title:'Retirement at 55',level:retirementRisk?'red':retirementConditional?'warn':'neutral',status:retirementRisk?'Goal deadline at risk':retirementConditional?'Conditional funding':'Readiness unverified',detail:retirementRisk?retirementRisk.name+' needs review.':retirementConditional?retirementConditional.name+' depends on conditional funds.':'Lifetime savings and expense projection not completed.',planner:true});
+ // Distinguish milestone timing from adequacy of the illustrative target.
+ for(const [title,pattern] of [['Child education',/\b(education|university|tertiary|college|degree)\b/i],['Retirement at 55',/\b(retirement|retire)\b/i]]){
+   const g=d.goals.find(x=>pattern.test(x.name)), target=policy?.longTerm?.find(x=>g?.name===x.name)||policy?.longTerm?.find(x=>pattern.test(x.name));
+   if(target&&typeof JourneyEngine!=='undefined'){
+     const a=JourneyEngine.longStatus(g,target);
+     const risk=g?.risk;
+     out.push({title,level:risk?'red':a.ultimate.tone,status:risk?'Milestone at risk':a.ultimate.label,detail:'Milestone: '+a.milestone.label+' · '+a.ultimate.detail,amount:dailyMoney(a.saved)+' / '+dailyMoney(target.ultimate)+' illustrative target',target:true});
+   }else{
+     const risk=!!g?.risk,conditional=g?.conditional>.005;
+     out.push({title,level:risk?'red':'warn',status:risk?'Milestone at risk':conditional?'Conditional funding':g?'Set long-term target':'Not started',detail:g?'Set an illustrative ultimate target separate from the milestone.':'No dedicated goal found.',href:'goals.html'});
+   }
+ }
  if(d.unassigned<-.005)out.push({title:'Cash flow',level:'red',status:'Assignment shortfall',detail:'Existing assignments exceed available planning funds.',amount:dailyMoney(-d.unassigned)+' short',href:'goals.html'});
  else if(d.nextDeficit>.005)out.push({title:'Cash flow',level:'red',status:'Projected shortfall',detail:'Next month’s Goals forecast shows a deficit.',amount:dailyMoney(d.nextDeficit)+' projected deficit',href:'goals.html'});
  else if(b.total.over>.005)out.push({title:'Cash flow',level:'warn',status:'Over budget',detail:'Recorded monthly budget is exceeded.',amount:dailyMoney(b.total.over)+' over',href:'monthly-budget.html'});
- const rank={red:0,warn:1,neutral:2};
+ const rank={red:0,warn:1,neutral:2,ok:3};
  return out.sort((a,b)=>rank[a.level]-rank[b.level]);
 }
-function renderRiskWatch(d){
- el('riskWatch').innerHTML=buildRiskWatch(d).map(item=>{
-  const content='<span class="vf-risk-title">'+esc(item.title)+'</span><span class="vf-risk-state '+item.level+'"><i class="vf-risk-mark" aria-hidden="true">'+(item.level==='red'?'!':item.level==='warn'?'!':'?')+'</i>'+esc(item.status)+'</span><span class="vf-risk-detail">'+esc(item.detail)+'</span>'+(item.amount?'<span class="vf-exact">'+esc(item.amount)+'</span>':'');
-  const link=item.planner?'<button type="button" data-open-retirement class="vf-risk-link">'+content+'</button>':'<a class="vf-risk-link" href="'+item.href+'">'+content+'</a>';
+function renderRiskWatch(d,policy){
+ el('riskWatch').innerHTML=buildRiskWatch(d,policy).map(item=>{
+  const content='<span class="vf-risk-title">'+esc(item.title)+'</span><span class="vf-risk-state '+item.level+'"><i class="vf-risk-mark" aria-hidden="true">'+(item.level==='red'?'!':item.level==='warn'?'!':item.level==='ok'?'✓':'?')+'</i>'+esc(item.status)+'</span><span class="vf-risk-detail">'+esc(item.detail)+'</span>'+(item.amount?'<span class="vf-exact">'+esc(item.amount)+'</span>':'');
+  const link=item.target?'<button type="button" data-open-target class="vf-risk-link">'+content+'</button>':'<a class="vf-risk-link" href="'+item.href+'">'+content+'</a>';
   return '<li class="vf-risk-item">'+link+'</li>';
  }).join('');
 }
@@ -195,13 +198,17 @@ function renderJourney(d,policy){
  holder.innerHTML=out;
  note.textContent='Single-income forecast capped at '+dollars(j.income)+'/month; no positive forecast boosts, no bonus or raise. Retains existing goal allocations and expense reductions; '+dollars(j.buffer)+'/month additional spare-cash margin for investing. Priorities can overlap; dates are estimates, not cash balances. Cash and investment actions require your review; nothing is moved automatically.';
  const annual=j.annual.map(a=>'<section class="vf-plan-row"><div><b>'+esc(a.name)+'</b><small>Annual · within '+esc(a.category)+' budget</small></div><strong>'+esc(dollars(a.target))+'/yr</strong><details><summary>Care schedule</summary>'+a.items.map(i=>'<p>'+esc(i[0])+' · '+esc(i[1])+' · '+esc(dollars(i[2]))+'</p>').join('')+'<p>Review actual coverage and roll over only available cash; no duplicate goal assignment.</p></details></section>').join('');
- const long=j.long.map(a=>'<section class="vf-plan-row"><div><b>'+esc(a.name)+'</b><small>Long term · '+esc(a.due)+'</small></div><strong>'+esc(dollars(a.ultimate))+'</strong><div class="vf-goal-track"><div class="vf-goal-fill" style="width:'+vfPct(a.saved,a.ultimate)+'%"></div></div><p>Actual cash-backed '+esc(dollars(a.saved))+' · next milestone '+esc(a.first===null?'Not set':dollars(a.first))+' · '+esc(a.completion||'Completion unverified')+'</p><details><summary>Planning assumption</summary><p>'+esc(a.description)+'</p></details></section>').join('');
+ const long=j.long.map(a=>{
+   const goal=d.goals.find(g=>g.name===a.name),status=JourneyEngine.longStatus(goal,a);
+   const bar=(label,amount,target,pct,tone,text)=>'<div class="vf-target-progress"><div><b>'+esc(label)+'</b><span class="vf-target-state '+tone+'">'+esc(text)+'</span></div><div class="vf-goal-track" role="progressbar" aria-label="'+esc(a.name+' '+label)+'" aria-valuemin="0" aria-valuemax="100" aria-valuenow="'+Math.round(pct)+'"><div class="vf-goal-fill '+tone+'" style="width:'+pct+'%"></div></div><small>'+esc(dollars(amount))+' / '+esc(dollars(target))+' · '+Math.round(pct)+'% saved</small></div>';
+   return '<section class="vf-plan-row vf-target-card"><div><b>'+esc(a.name)+'</b><small>'+esc(a.due)+'</small></div><span></span>'+bar('Next milestone',status.saved,status.active,status.milestoneProgress,status.milestone.tone,status.milestone.label)+(a.completion?'<p>Milestone forecast: '+esc(a.completion)+'</p>':'')+bar('Illustrative ultimate target',status.saved,a.ultimate,status.progress,status.ultimate.tone,status.ultimate.label)+'<p>'+esc(status.ultimate.detail)+(status.beyond>.005?' '+esc(dollars(status.beyond))+' beyond the current milestone.':'')+'</p><details><summary>Planning assumption</summary><p>'+esc(a.description)+'</p></details></section>';
+ }).join('');
  planned.innerHTML='<h3>Annual care plans</h3>'+annual+'<h3>Long-term milestones</h3>'+long;
 }
 
 function renderDailyOverview(d,policy=null){
  if(typeof JourneyEngine!=="undefined")renderJourney(d,policy);
- renderRiskWatch(d);
+ renderRiskWatch(d,policy);
  const b=d.budget,floor=d.floor,over=[...b.bills.rows,...b.monthly.rows].filter(r=>r.over>.005).sort((a,b)=>b.over-a.over);
  const needs=d.goals.filter(g=>g.group==='Needs'&&!g.covered),atRisk=needs.find(g=>g.risk||g.conditional>.005);
  const shortfall=d.unassigned<-.005,belowFloor=floor.target>0&&floor.gap>.005,noFloor=floor.target<=0;
@@ -223,9 +230,9 @@ function renderDailyOverview(d,policy=null){
  el('dailyBudgetTitle').textContent=d.month+' budget';
  el('dailyBudget').innerHTML='<div class="vf-gauges">'+vfBudgetGauge('Bills',b.bills)+vfBudgetGauge('Monthly expenses',b.monthly)+'</div>'+(over.length?'<div class="vf-budget-alert"><b>Budget alerts</b> · '+esc(over.slice(0,2).map(r=>r.category).join(', '))+(over.length>2?' and others':'')+'<span class="vf-exact">'+esc(over.slice(0,2).map(r=>dailyMoney(r.over)+' over').join(' · '))+'</span></div>':'<p class="vf-note" style="margin-top:10px">No category overspend recorded.</p>');
  const active=d.goals.filter(g=>!g.covered),done=d.goals.filter(g=>g.covered);
- const needsActive=active.filter(g=>g.group==='Needs'),wantsActive=active.filter(g=>g.group!=='Needs');
+ const categories=typeof JourneyEngine!=='undefined'?JourneyEngine.categories:[{id:'short',label:'Active goals'}];
  const group=(label,rows)=>rows.length?'<div class="vf-goal-group">'+label+'</div>'+rows.map(vfGoalRow).join(''):'';
- el('dailyGoals').innerHTML=group('Needs',needsActive)+group('Wants',wantsActive)+(active.length?'':'<p class="vf-note">No unfinished goals in the saved plan.</p>')+(done.length?'<details class="vf-more"><summary>Funded goals</summary>'+done.map(vfGoalRow).join('')+'</details>':'');
+ el('dailyGoals').innerHTML=categories.map(c=>group(c.label,active.filter(g=>(typeof JourneyEngine!=='undefined'?JourneyEngine.category(g,policy):'short')===c.id))).join('')+(active.length?'':'<p class="vf-note">No unfinished goals in the saved plan.</p>')+(done.length?'<details class="vf-more"><summary>Funded goals</summary>'+categories.map(c=>group(c.label,done.filter(g=>(typeof JourneyEngine!=='undefined'?JourneyEngine.category(g,policy):'short')===c.id))).join('')+'</details>':'');
  const max=Math.max(1,...d.recent.map(r=>r.amount));
  el('dailyRecent').innerHTML=d.recent.length?d.recent.map(r=>'<div class="vf-spend-row"><div class="vf-spend-label"><span title="'+esc(r.name)+'">'+esc(r.name)+'</span><span class="vf-exact vf-spend-amount">'+esc(dailyMoney(r.amount))+'</span></div><div class="vf-spend-track" role="img" aria-label="'+esc(r.name)+' relative spending"><div class="vf-spend-fill" style="width:'+Math.max(0,Math.min(100,r.amount/max*100))+'%"></div></div></div>').join(''):'<p class="vf-note">No recent recorded expenses.</p>';
  el('dailyStatus').textContent='Updated '+new Date(d.asOf).toLocaleString('en-SG',{timeZone:'Asia/Singapore',dateStyle:'medium',timeStyle:'short'})+' SGT';
@@ -237,7 +244,7 @@ async function refreshDailyOverview(){
  try{
   const workbook=XLSX.read(await downloadExcelFile(true),{type:'array'});
   await Promise.all([import('./insurance-engine.js?v=month-overrides-1'),import('./tax-engine.js?v=tax-2'),import('./tax-storage.js?v=tax-2'),import('./property-tax-engine.js?v=1'),import('./property-tax-storage.js?v=1')]);
-  await import('./goals.js?v=journey-1');
+  await import('./goals.js?v=goal-categories-1');
   const sheet=workbook.Sheets[ROADMAP_SHEET];
   let policy=null;
   try{policy=JourneyEngine.validate(RoadmapEngine.decode([[sheet?.A1?.v,sheet?.B1?.v]])?.plan?.journey);}catch{}
