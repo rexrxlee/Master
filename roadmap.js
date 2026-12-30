@@ -147,7 +147,7 @@ function vfBudgetGauge(label,s){
 // The watchlist separates observed funding shortfalls from planning gaps.
 function buildRiskWatch(d,policy=null){
  const out=[],floor=d.floor,b=d.budget;
- if(floor.target>0&&floor.gap>.005)out.push({title:'Emergency fund',level:'red',status:'Funding gap',detail:'Cash-backed safety floor not yet reached.',href:'goals.html',amount:dailyMoney(floor.gap)+' to initial floor'});
+ if(floor.target>0&&floor.gap>.005)out.push({title:'Emergency fund',level:'red',status:'Funding gap',detail:'Cash-backed floor below target',href:'goals.html',amount:dailyMoney(floor.gap)+' to initial floor'});
  else if(floor.target<=0)out.push({title:'Emergency fund',level:'warn',status:'Needs a target',detail:'No protected safety floor set.',href:'goals.html'});
  const needs=d.goals.filter(g=>g.group==='Needs'&&!g.covered);
  const risky=needs.filter(g=>g.risk),conditional=needs.filter(g=>!g.risk&&g.conditional>.005&& !/^emergency fund$/i.test(g.name.trim()));
@@ -159,21 +159,21 @@ function buildRiskWatch(d,policy=null){
    if(target&&typeof JourneyEngine!=='undefined'){
      const a=JourneyEngine.longStatus(g,target);
      const risk=g?.risk;
-     out.push({title,level:risk?'red':a.ultimate.tone,status:risk?'Milestone at risk':a.ultimate.label,detail:'Milestone: '+a.milestone.label+' · '+a.ultimate.detail,amount:dailyMoney(a.saved)+' / '+dailyMoney(target.ultimate)+' illustrative target',target:true});
+     out.push({title,level:risk?'red':a.ultimate.tone,status:risk?'Milestone at risk':a.ultimate.label,detail:'Milestone: '+a.milestone.label,amount:dailyMoney(a.saved)+' / '+dailyMoney(target.ultimate)+' illustrative target',progress:a.progress,target:true});
    }else{
      const risk=!!g?.risk,conditional=g?.conditional>.005;
      out.push({title,level:risk?'red':'warn',status:risk?'Milestone at risk':conditional?'Conditional funding':g?'Set long-term target':'Not started',detail:g?'Set an illustrative ultimate target separate from the milestone.':'No dedicated goal found.',href:'goals.html'});
    }
  }
- if(d.unassigned<-.005)out.push({title:'Cash flow',level:'red',status:'Assignment shortfall',detail:'Existing assignments exceed available planning funds.',amount:dailyMoney(-d.unassigned)+' short',href:'goals.html'});
+ if(d.unassigned<-.005)out.push({title:'Cash flow',level:'red',status:'Assignment shortfall',detail:'Assignments exceed funds',amount:dailyMoney(-d.unassigned)+' short',href:'goals.html'});
  else if(d.nextDeficit>.005)out.push({title:'Cash flow',level:'red',status:'Projected shortfall',detail:'Next month’s Goals forecast shows a deficit.',amount:dailyMoney(d.nextDeficit)+' projected deficit',href:'goals.html'});
- else if(b.total.over>.005)out.push({title:'Cash flow',level:'warn',status:'Over budget',detail:'Recorded monthly budget is exceeded.',amount:dailyMoney(b.total.over)+' over',href:'monthly-budget.html'});
+ else if(b.total.over>.005)out.push({title:'Cash flow',level:'warn',status:'Over budget',detail:'Monthly budget exceeded',amount:dailyMoney(b.total.over)+' over',href:'monthly-budget.html'});
  const rank={red:0,warn:1,neutral:2,ok:3};
  return out.sort((a,b)=>rank[a.level]-rank[b.level]);
 }
 function renderRiskWatch(d,policy){
  el('riskWatch').innerHTML=buildRiskWatch(d,policy).map(item=>{
-  const content='<span class="vf-risk-title">'+esc(item.title)+'</span><span class="vf-risk-state '+item.level+'"><i class="vf-risk-mark" aria-hidden="true">'+(item.level==='red'?'!':item.level==='warn'?'!':item.level==='ok'?'✓':'?')+'</i>'+esc(item.status)+'</span><span class="vf-risk-detail">'+esc(item.detail)+'</span>'+(item.amount?'<span class="vf-exact">'+esc(item.amount)+'</span>':'');
+  const content='<span class="vf-risk-title">'+esc(item.title)+'</span><span class="vf-risk-state '+item.level+'"><i class="vf-risk-mark" aria-hidden="true">'+(item.level==='red'?'!':item.level==='warn'?'!':item.level==='ok'?'✓':'?')+'</i>'+esc(item.status)+'</span><span class="vf-risk-detail">'+esc(item.detail)+'</span>'+(Number.isFinite(item.progress)?'<div class="vf-mini-track" role="progressbar" aria-label="'+esc(item.title)+' ultimate target progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="'+Math.round(item.progress)+'"><i style="width:'+item.progress+'%"></i></div>':'')+(item.amount?'<span class="vf-exact">'+esc(item.amount)+'</span>':'');
   const link=item.target?'<button type="button" data-open-target class="vf-risk-link">'+content+'</button>':'<a class="vf-risk-link" href="'+item.href+'">'+content+'</a>';
   return '<li class="vf-risk-item">'+link+'</li>';
  }).join('');
@@ -183,20 +183,20 @@ function renderJourney(d,policy){
  const j=JourneyEngine.steps(d,policy);
  if(!j){holder.innerHTML='<li class="vf-journey-step"><div><h3>Complete planning assumptions</h3><p>No personalised investment sequence is available yet.</p></div></li>';note.textContent='';planned.innerHTML='';return;}
  const dollars=n=>dailyMoney(n).replace(/\.00$/,'');
- const date=v=>v?'Forecast: '+v:'Not reached within forecast';
+ const date=v=>v?'Forecast: '+v:'Beyond forecast';
  function row(title,state,body,meta,link){
    return '<li class="vf-journey-step '+state+'"><span class="vf-journey-node" aria-hidden="true">'+(state==='done'?'✓':state==='now'?'●':'○')+'</span><div><h3>'+esc(title)+'</h3><p>'+esc(body)+'</p><small>'+esc(meta)+'</small></div>'+(link?'<a href="'+link+'">Review ↗</a>':'')+'</li>';
  }
  let currentAssigned=false;
  const status=gap=>{if(gap!==null&&gap<=.005)return 'done';if(!currentAssigned){currentAssigned=true;return 'now';}return 'later';};
- let out=row('Reach your initial safety floor',status(j.floor.gap),j.floor.gap>.005?'Save '+dollars(j.floor.gap)+' more in accessible bank cash.':'Initial cash-backed floor reached.',date(j.floor.date)+(j.floor.next>0?' · next month forecast '+dollars(j.floor.next):''),'goals.html');
- out+=row('Complete the full emergency fund',status(j.emergency.gap),j.emergency.gap===null?'Set your emergency target.':j.emergency.gap>0?'Save another '+dollars(Math.max(0,j.emergency.gap-j.floor.gap))+' after the initial floor (total remaining '+dollars(j.emergency.gap)+').':'Full goal recorded as funded.',date(j.emergency.date),'goals.html');
- for(const a of j.reserves)out+=row(a.name,status(a.gap),a.gap>0?'Set aside '+dollars(a.gap)+' more for this reserve.':'Recorded reserve funded.',date(a.date)+(a.next>0?' · next month '+dollars(a.next):''),'goals.html');
- out+=row('Build education and retirement milestones','later','Keep both long-term goals on track; review the ultimate targets annually.','See progress and deadlines below.','goals.html');
- out+=row('Build a separate fixed-deposit pot','later','Accumulate '+dollars(j.deposit.target)+' of new surplus outside the emergency floor and goal assignments. Compare short-duration deposits only after upcoming bills are covered.',j.deposit.date?'Earliest illustrative accumulation: '+j.deposit.date:'Not yet supported by the conservative forecast.',null);
- out+=row('Start regular retirement contributions','later','Consider up to '+dollars(j.invest.amount)+'/month once the deposit pot and safety goals are actually funded and three months of reliable surplus remain. For Singapore Savings Bonds, accumulate to the applicable minimum before applying.',j.invest.date?'Earliest illustrative review: '+j.invest.date:'Not yet supported; review when cash flow improves.',null);
+ let out=row('Reach your initial safety floor',status(j.floor.gap),j.floor.gap>.005?'Save '+dollars(j.floor.gap)+' in accessible cash':'Funded',date(j.floor.date)+(j.floor.next>0?' · next month forecast '+dollars(j.floor.next):''),'goals.html');
+ out+=row('Complete the full emergency fund',status(j.emergency.gap),j.emergency.gap===null?'Set your emergency target.':j.emergency.gap>0?'Save another '+dollars(Math.max(0,j.emergency.gap-j.floor.gap))+' after the initial floor (total remaining '+dollars(j.emergency.gap)+').':'Funded',date(j.emergency.date),'goals.html');
+ for(const a of j.reserves)out+=row(a.name,status(a.gap),a.gap>0?'Save '+dollars(a.gap)+' more':'Funded',date(a.date)+(a.next>0?' · next month '+dollars(a.next):''),'goals.html');
+ out+=row('Build education and retirement milestones','later','Fund milestones · review annually','See goal progress','goals.html');
+ out+=row('Build a separate fixed-deposit pot','later','Save '+dollars(j.deposit.target)+' separate surplus · after bills and reserves',j.deposit.date?'Earliest illustrative accumulation: '+j.deposit.date:'Not yet supported',null);
+ out+=row('Start regular retirement contributions','later','Up to '+dollars(j.invest.amount)+'/mo · after reserves, deposit and 3 months of reliable surplus',j.invest.date?'Earliest illustrative review: '+j.invest.date:'Not yet supported',null);
  holder.innerHTML=out;
- note.textContent='Single-income forecast capped at '+dollars(j.income)+'/month; no positive forecast boosts, no bonus or raise. Retains existing goal allocations and expense reductions; '+dollars(j.buffer)+'/month additional spare-cash margin for investing. Priorities can overlap; dates are estimates, not cash balances. Cash and investment actions require your review; nothing is moved automatically.';
+ note.textContent='Single income: '+dollars(j.income)+'/mo · no bonus, raise or positive boosts · '+dollars(j.buffer)+'/mo spare-cash margin. Estimates only; no automatic transfers. Retains existing allocations and expense reductions.';
  const annual=j.annual.map(a=>'<section class="vf-plan-row"><div><b>'+esc(a.name)+'</b><small>Annual · within '+esc(a.category)+' budget</small></div><strong>'+esc(dollars(a.target))+'/yr</strong><details><summary>Care schedule</summary>'+a.items.map(i=>'<p>'+esc(i[0])+' · '+esc(i[1])+' · '+esc(dollars(i[2]))+'</p>').join('')+'<p>Review actual coverage and roll over only available cash; no duplicate goal assignment.</p></details></section>').join('');
  const long=j.long.map(a=>{
    const goal=d.goals.find(g=>g.name===a.name),status=JourneyEngine.longStatus(goal,a);
@@ -214,7 +214,7 @@ function renderDailyOverview(d,policy=null){
  const shortfall=d.unassigned<-.005,belowFloor=floor.target>0&&floor.gap>.005,noFloor=floor.target<=0;
  const materialOver=over.some(r=>r.over>=10)||b.total.over>.005;
  const focus=shortfall?'Reconcile your funding':noFloor?'Set your safety net':belowFloor?'Rebuild your safety net':atRisk||materialOver?'Protect your progress':'Keep your plan steady';
- const subtitle=shortfall?'Make sure existing assignments are backed before committing more.':noFloor?'Establish a cash-backed emergency floor.':belowFloor?'Protect your family’s cash reserve first.':atRisk||materialOver?'Address essential funding and spending risks.':'Preserve your emergency floor and review future obligations.';
+ const subtitle=shortfall?'Reconcile assignments first.':noFloor?'Set a cash-backed floor.':belowFloor?'Restore cash reserves first.':atRisk||materialOver?'Protect essential goals.':'Maintain your safety floor.';
  const actions=[];
  if(shortfall)actions.push(['Reconcile goal assignments','Review available funds','goals.html']);
  if(noFloor)actions.push(['Set an emergency floor','Check safety settings in Goals','goals.html']);
@@ -244,13 +244,64 @@ async function refreshDailyOverview(){
  try{
   const workbook=XLSX.read(await downloadExcelFile(true),{type:'array'});
   await Promise.all([import('./insurance-engine.js?v=month-overrides-1'),import('./tax-engine.js?v=tax-2'),import('./tax-storage.js?v=tax-2'),import('./property-tax-engine.js?v=1'),import('./property-tax-storage.js?v=1')]);
-  await import('./goals.js?v=goal-categories-1');
+  await import('./goals.js?v=visual-cleanup-1');
   const sheet=workbook.Sheets[ROADMAP_SHEET];
   let policy=null;
   try{policy=JourneyEngine.validate(RoadmapEngine.decode([[sheet?.A1?.v,sheet?.B1?.v]])?.plan?.journey);}catch{}
   const result=await window.calculateFinancePlanFromWorkbook(workbook,{dailyOverview:true,roadmapPolicy:policy});
   if(!result.daily)throw Error('Daily overview unavailable.');
   renderDailyOverview(result.daily,policy);dailyLoadedDay=dailyDay();
+  try{
+   const savedPlan=await window.calculateFinancePlanFromWorkbook(workbook,{forecastView:true});
+   setupRoadmapForecast(savedPlan.forecast);
+  }catch(forecastError){el('forecastStatus').textContent='Goal forecast unavailable · refresh to retry';console.error(forecastError);}
  }catch(e){el('dailyStatus').textContent='Daily overview unavailable. Refresh to retry; no financial records were changed.';console.error('Daily overview failed',e);}
  finally{dailyInFlight=false;el('dailyRefresh').disabled=false;}
+}
+
+
+// Visualization only: the unchanged Goals allocator provides every value.
+let savedForecast=null,activeForecast=null,forecastMonthIndex=0;
+function setupRoadmapForecast(plan){
+ if(!plan)throw Error('No forecast');
+ savedForecast=activeForecast=plan;forecastMonthIndex=0;
+ el('forecastDelta').value=0;el('forecastScenarioStatus').textContent='';el('forecastRoomResult').textContent='';
+ el('forecastSource').innerHTML='<option value="">All funds</option>'+plan.goals.map(g=>'<option value="'+g.index+'">'+esc(g.name)+'</option>').join('');
+ el('forecastStatus').textContent='Forecast · includes configured income and adjustments';
+ el('forecastHorizon').onchange=()=>{forecastMonthIndex=0;renderForecastChart();};
+ el('forecastReset').onclick=()=>{activeForecast=savedForecast;el('forecastDelta').value=0;el('forecastStatus').textContent='Forecast · includes configured income and adjustments';el('forecastScenarioStatus').textContent='';renderForecastChart();};
+ el('forecastApply').onclick=()=>{
+  const delta=Number(el('forecastDelta').value);
+  if(!Number.isFinite(delta)||delta < -savedForecast.cash){el('forecastScenarioStatus').textContent='Cash removal exceeds available cash.';return;}
+  try{
+   const result=window.previewRoadmapGoalCash(delta);
+   if(!result){el('forecastScenarioStatus').textContent='Preview unavailable';return;}
+   activeForecast=result.forecast;el('forecastStatus').textContent='Preview · '+dailyMoney(Math.abs(delta))+(delta<0?' removed':delta>0?' added':' change');
+   const gaps=[result.floorGap>.005?'Safety floor '+dailyMoney(result.floorGap):'',result.cashGap>.005?'Cash gap '+dailyMoney(result.cashGap):'',result.carryGap>.005?'Monthly deficit '+dailyMoney(result.carryGap):''].filter(Boolean);
+   el('forecastScenarioStatus').innerHTML='<div class="vf-forecast-status '+(result.ok?'':'bad')+'">'+(result.ok?'✓ All checked targets covered':'! Plan needs attention')+(gaps.length?' · '+esc(gaps.join(' · ')):'')+'</div>';
+   renderForecastChart();
+  }catch(e){el('forecastScenarioStatus').textContent='Preview unavailable';console.error(e);}
+ };
+ el('forecastRoom').onclick=()=>{const output=el('forecastRoomResult');output.textContent='Checking…';requestAnimationFrame(()=>{try{const source=el('forecastSource').value;output.textContent=dailyMoney(window.roadmapGoalSpendingRoom(source===''?null:Number(source)));}catch(e){output.textContent='Unavailable';console.error(e);}});};
+ renderForecastChart();
+}
+function renderForecastChart(){
+ const plan=activeForecast;if(!plan)return;
+ const months=plan.months.slice(0,Number(el('forecastHorizon').value)||12);
+ const max=Math.max(1,...months.map(m=>m.total));
+ forecastMonthIndex=Math.min(forecastMonthIndex,Math.max(0,months.length-1));
+ const chart=el('forecastChart');
+ chart.innerHTML=months.map((m,i)=>{
+  const needs=m.goals.filter(g=>g.group==='Needs').reduce((a,g)=>a+g.amount,0),wants=m.total-needs;
+  return '<button class="vf-month-button" type="button" data-month="'+i+'" aria-label="'+esc(m.label+' · '+dailyMoney(m.total))+'" aria-pressed="'+(i===forecastMonthIndex)+'" title="'+esc(m.label+' · '+dailyMoney(m.total))+'"><span class="vf-month-col"><i class="vf-want" style="height:'+Math.max(0,100*wants/max)+'px"></i><i class="vf-need" style="height:'+Math.max(0,100*needs/max)+'px"></i></span><small>'+esc(m.label.replace(/^([A-Za-z]{3})[A-Za-z]+/,'$1'))+'</small></button>';
+ }).join('');
+ chart.onclick=event=>{const button=event.target.closest('[data-month]');if(!button)return;forecastMonthIndex=Number(button.dataset.month);chart.querySelectorAll('[data-month]').forEach(b=>b.setAttribute('aria-pressed',String(b===button)));renderForecastMonth(months[forecastMonthIndex]);};
+ renderForecastMonth(months[forecastMonthIndex]);
+ el('forecastCompletion').innerHTML=plan.goals.map(g=>'<div class="vf-month-row"><span>'+esc(g.name)+'</span><b class="vf-forecast-chip">'+esc(g.gap>.005?'! '+dailyMoney(g.gap)+' short':g.unknown?'Outside forecast':g.completion||'Not funded')+'</b></div>').join('');
+}
+function renderForecastMonth(m){
+ if(!m){el('forecastMonth').textContent='No future months';return;}
+ const metric=(label,n)=>'<div><small>'+esc(label)+'</small><b>'+esc(dailyMoney(n))+'</b></div>';
+ const max=Math.max(1,...m.goals.map(g=>g.amount));
+ el('forecastMonth').innerHTML='<div class="vf-chart-legend"><span><i class="vf-need"></i>Needs</span><span><i class="vf-want"></i>Wants</span></div><h3>'+esc(m.label)+' · '+(m.received?'Received salary':'Forecast')+'</h3><div class="vf-month-metrics">'+metric('Income',m.salary)+metric('Budget',m.budget)+metric('To goals',m.total)+(m.adjustment?metric('Adjustment',m.adjustment):'')+(m.surplusIn>.005?metric('Carry-in',m.surplusIn):'')+(m.unallocated>.005?metric('Carry-out',m.unallocated):'')+(m.deficit>.005?metric('Shortfall',m.deficit):'')+'</div><div class="vf-month-split">'+m.goals.filter(g=>g.amount>.005).map(g=>'<div><div class="vf-month-row"><span>'+esc(g.name)+(g.advance>.005?' <small>(incl. advance)</small>':'')+'</span><b>'+esc(dailyMoney(g.amount))+'</b></div><div class="vf-mini-track"><i style="width:'+Math.min(100,100*g.amount/max)+'%;background:'+(g.group==='Needs'?'#248e7d':'#8da6da')+'"></i></div></div>').join('')+'</div>';
 }
