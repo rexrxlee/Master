@@ -174,6 +174,13 @@ function compactGroupedGoals(setup = false) {
   }).join("");
 }
 
+function compactAnnualPlan(){
+  const p=window.fintrackJourneyPolicy;if(!p)return "";
+  const annual=p.annual.map(a=>`<article class="cg-setup-goal"><h3>${escapeHtml(a.name)} · Annual</h3><p><strong>${formatCurrency(a.target)} / year</strong> · ${formatCurrency(a.target/12)} / month</p><p>Included in ${escapeHtml(a.category)} budget. Not an extra cash assignment.</p>${a.items.map(i=>`<p>${escapeHtml(i[0])} · ${escapeHtml(i[1])} · ${formatCurrency(i[2])}</p>`).join("")}<p class="cg-note">Review yearly. Reserve unused cash only after checking the budget and available funds.</p></article>`).join("");
+  const long=p.longTerm.map(t=>`<article class="cg-setup-goal"><h3>${escapeHtml(t.name)} · Long term</h3><p><strong>${formatCurrency(t.ultimate)}</strong> illustrative ultimate target · ${escapeHtml(t.due)}</p><p>${escapeHtml(t.description)}</p><p class="cg-note">The active goal below is only the next funded milestone, not the ultimate target.</p></article>`).join("");
+  return `<section class="cg-setup-panel"><h2>Annual plans &amp; long-term targets</h2><p class="cg-note">Planning overlays: no duplicate allocations, no automatic spending or rollover.</p><div class="cg-setup-grid">${annual}${long}</div></section>`;
+}
+
 function renderCompactGoalsPage() {
   compactNormaliseManualAssignments();
   if (!compactSavedPlan) captureCompactSavedPlan();
@@ -185,6 +192,7 @@ function renderCompactGoalsPage() {
     <details class="simple-details cg-account-source" open><summary>Which accounts fund my goals?</summary><div class="simple-details-body cg-accounts">
       ${allAccounts.filter(account => account.type === "Savings").map(account => `<label><input type="checkbox" value="${escapeHtml(account.name)}" ${goalSavingsAccts.includes(account.name) ? "checked" : ""} onchange="toggleGoalAccount(this)">${escapeHtml(account.name)} <strong>${formatCurrency(savingsBalances[account.name] || 0)}</strong></label>`).join("") || '<p>Add a savings account in Accounts & Setup first.</p>'}
     </div></details>
+    ${compactAnnualPlan()}
     <div id="compactUsableBreakdown"></div>
     <section class="cg-summary" id="compactGoalSummary" aria-live="polite"></section>
     <details class="simple-details cg-add" ${goalsData.length ? "" : "open"}>
