@@ -176,9 +176,9 @@ function compactGroupedGoals(setup = false) {
 
 function compactAnnualPlan(){
   const p=window.fintrackJourneyPolicy;if(!p)return "";
-  const annual=p.annual.map(a=>`<article class="cg-setup-goal"><h3>${escapeHtml(a.name)} · Annual</h3><p><strong>${formatCurrency(a.target)} / year</strong> · ${formatCurrency(a.target/12)} / month</p><p>Included in ${escapeHtml(a.category)} budget. Not an extra cash assignment.</p>${a.items.map(i=>`<p>${escapeHtml(i[0])} · ${escapeHtml(i[1])} · ${formatCurrency(i[2])}</p>`).join("")}<p class="cg-note">Review yearly. Reserve unused cash only after checking the budget and available funds.</p></article>`).join("");
-  const long=p.longTerm.map(t=>`<article class="cg-setup-goal"><h3>${escapeHtml(t.name)} · Long term</h3><p><strong>${formatCurrency(t.ultimate)}</strong> illustrative ultimate target · ${escapeHtml(t.due)}</p><p>${escapeHtml(t.description)}</p><p class="cg-note">The active goal below is only the next funded milestone, not the ultimate target.</p></article>`).join("");
-  return `<section class="cg-setup-panel"><h2>Annual plans &amp; long-term targets</h2><p class="cg-note">Planning overlays: no duplicate allocations, no automatic spending or rollover.</p><div class="cg-setup-grid">${annual}${long}</div></section>`;
+  const annual=p.annual.map(a=>`<article class="gc-goal-card"><h3>${escapeHtml(a.name)} · Annual</h3><p><strong>${formatCurrency(a.target)} / year</strong> · ${formatCurrency(a.target/12)} / month</p><p>Included in ${escapeHtml(a.category)} budget. Not an extra cash assignment.</p>${a.items.map(i=>`<p>${escapeHtml(i[0])} · ${escapeHtml(i[1])} · ${formatCurrency(i[2])}</p>`).join("")}<p class="cg-note">Review yearly. Reserve unused cash only after checking the budget and available funds.</p></article>`).join("");
+  const long=p.longTerm.map(t=>`<article class="gc-goal-card"><h3>${escapeHtml(t.name)} · Long term</h3><p><strong>${formatCurrency(t.ultimate)}</strong> illustrative ultimate target · ${escapeHtml(t.due)}</p><p>${escapeHtml(t.description)}</p><p class="cg-note">The active goal below is only the next funded milestone, not the ultimate target.</p></article>`).join("");
+  return `<details class="gc-panel"><summary><strong>Annual plans &amp; long-term targets</strong></summary><p class="gc-note">Planning overlays: no duplicate allocations, no automatic spending or rollover.</p><div class="gc-goal-grid">${annual}${long}</div></details>`;
 }
 
 function renderCompactGoalsPage() {
