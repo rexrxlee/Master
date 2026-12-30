@@ -96,6 +96,12 @@ function initRoadmap(){
  initGlobalNav();el('rmImport').addEventListener('click',applyRoadmap);el('rmSave').addEventListener('click',saveRoadmap);el('rmReload').addEventListener('click',async()=>{await loadRoadmap();await refreshDailyOverview();});
  el('rmPartner').addEventListener('change',renderRoadmap);el('rmExtras').addEventListener('input',renderRoadmap);
  el('dailyRefresh').addEventListener('click',refreshDailyOverview);
+ el('riskWatch').addEventListener('click',event=>{
+  if(!event.target.closest('[data-open-retirement]'))return;
+  el('riskPlanDetails').open=true;
+  if(!el('rmContent').hidden){el('riskRetirementDetails').open=true;el('riskRetirementDetails').scrollIntoView({block:'start'});}
+  else el('riskPlanDetails').scrollIntoView({block:'start'});
+ });
  el('dailyAmounts').addEventListener('click',()=>{
   const button=el('dailyAmounts'),show=button.getAttribute('aria-pressed')!=='true';
   button.setAttribute('aria-pressed',String(show));button.textContent=show?'Hide amounts':'Show amounts';
@@ -138,7 +144,39 @@ function vfBudgetGauge(label,s){
  const tone=risk?'var(--vf-red)':warn?'#d4a04d':'var(--vf-teal)';
  return '<div class="vf-gauge '+(risk?'risk':warn?'warn':'')+'">'+vfRing(pct,label+' budget used','<strong aria-hidden="true">'+(risk?'!':warn?'!':known?'✓':'—')+'</strong><small>used</small>',tone)+'<b>'+esc(label)+'</b><span class="vf-gauge-label">'+status+'</span><span class="vf-exact">'+esc(dailyMoney(s.spent))+' / '+esc(dailyMoney(s.allocated))+'</span></div>';
 }
+// The watchlist separates observed funding shortfalls from planning gaps.
+function buildRiskWatch(d){
+ const out=[],floor=d.floor,b=d.budget;
+ if(floor.target>0&&floor.gap>.005)out.push({title:'Emergency fund',level:'red',status:'Funding gap',detail:'Cash-backed safety floor not yet reached.',href:'goals.html',amount:dailyMoney(floor.gap)+' to initial floor'});
+ else if(floor.target<=0)out.push({title:'Emergency fund',level:'warn',status:'Needs a target',detail:'No protected safety floor set.',href:'goals.html'});
+ const needs=d.goals.filter(g=>g.group==='Needs'&&!g.covered);
+ const risky=needs.filter(g=>g.risk),conditional=needs.filter(g=>!g.risk&&g.conditional>.005&& !/^emergency fund$/i.test(g.name.trim()));
+ const affected=risky.length?risky:conditional;
+ if(affected.length)out.push({title:'Essential goals',level:risky.length?'red':'warn',status:risky.length?'Deadline at risk':'Conditional funding',detail:affected.slice(0,2).map(g=>g.name).join(' · ')+(affected.length>2?' · and others':''),href:'goals.html'});
+ // A named goal is evidence of a plan, not proof of adequate funding for university.
+ const education=d.goals.filter(g=>/\b(education|university|tertiary|college|degree)\b/i.test(g.name));
+ const educationRisk=education.find(g=>g.risk);
+ const educationConditional=education.find(g=>g.conditional>.005);
+ out.push({title:'Child education',level:educationRisk?'red':educationConditional?'warn':'neutral',status:educationRisk?'Deadline at risk':educationConditional?'Conditional funding':education.length?'Target unverified':'Planning gap',detail:educationRisk?educationRisk.name+' needs review.':educationConditional?educationConditional.name+' relies on conditional funds.':education.length?'Confirm local vs overseas university costs.':'No dedicated education goal found in Fintrack.',href:'goals.html'});
+ // The saved bridge illustration is not a lifetime retirement projection.
+ const retirement=d.goals.filter(g=>/\b(retirement|retire)\b/i.test(g.name));
+ const retirementRisk=retirement.find(g=>g.risk),retirementConditional=retirement.find(g=>g.conditional>.005);
+ out.push({title:'Retirement at 55',level:retirementRisk?'red':retirementConditional?'warn':'neutral',status:retirementRisk?'Goal deadline at risk':retirementConditional?'Conditional funding':'Readiness unverified',detail:retirementRisk?retirementRisk.name+' needs review.':retirementConditional?retirementConditional.name+' depends on conditional funds.':'Lifetime savings and expense projection not completed.',planner:true});
+ if(d.unassigned<-.005)out.push({title:'Cash flow',level:'red',status:'Assignment shortfall',detail:'Existing assignments exceed available planning funds.',amount:dailyMoney(-d.unassigned)+' short',href:'goals.html'});
+ else if(d.nextDeficit>.005)out.push({title:'Cash flow',level:'red',status:'Projected shortfall',detail:'Next month’s Goals forecast shows a deficit.',amount:dailyMoney(d.nextDeficit)+' projected deficit',href:'goals.html'});
+ else if(b.total.over>.005)out.push({title:'Cash flow',level:'warn',status:'Over budget',detail:'Recorded monthly budget is exceeded.',amount:dailyMoney(b.total.over)+' over',href:'monthly-budget.html'});
+ const rank={red:0,warn:1,neutral:2};
+ return out.sort((a,b)=>rank[a.level]-rank[b.level]);
+}
+function renderRiskWatch(d){
+ el('riskWatch').innerHTML=buildRiskWatch(d).map(item=>{
+  const content='<span class="vf-risk-title">'+esc(item.title)+'</span><span class="vf-risk-state '+item.level+'"><i class="vf-risk-mark" aria-hidden="true">'+(item.level==='red'?'!':item.level==='warn'?'!':'?')+'</i>'+esc(item.status)+'</span><span class="vf-risk-detail">'+esc(item.detail)+'</span>'+(item.amount?'<span class="vf-exact">'+esc(item.amount)+'</span>':'');
+  const link=item.planner?'<button type="button" data-open-retirement class="vf-risk-link">'+content+'</button>':'<a class="vf-risk-link" href="'+item.href+'">'+content+'</a>';
+  return '<li class="vf-risk-item">'+link+'</li>';
+ }).join('');
+}
 function renderDailyOverview(d){
+ renderRiskWatch(d);
  const b=d.budget,floor=d.floor,over=[...b.bills.rows,...b.monthly.rows].filter(r=>r.over>.005).sort((a,b)=>b.over-a.over);
  const needs=d.goals.filter(g=>g.group==='Needs'&&!g.covered),atRisk=needs.find(g=>g.risk||g.conditional>.005);
  const shortfall=d.unassigned<-.005,belowFloor=floor.target>0&&floor.gap>.005,noFloor=floor.target<=0;
