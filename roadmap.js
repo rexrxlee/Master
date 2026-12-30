@@ -175,7 +175,32 @@ function renderRiskWatch(d){
   return '<li class="vf-risk-item">'+link+'</li>';
  }).join('');
 }
-function renderDailyOverview(d){
+function renderJourney(d,policy){
+ const holder=el('journeySteps'), note=el('journeyNote'), planned=el('journeyPlans');
+ const j=JourneyEngine.steps(d,policy);
+ if(!j){holder.innerHTML='<li class="vf-journey-step"><div><h3>Complete planning assumptions</h3><p>No personalised investment sequence is available yet.</p></div></li>';note.textContent='';planned.innerHTML='';return;}
+ const dollars=n=>dailyMoney(n).replace(/\.00$/,'');
+ const date=v=>v?'Forecast: '+v:'Not reached within forecast';
+ function row(title,state,body,meta,link){
+   return '<li class="vf-journey-step '+state+'"><span class="vf-journey-node" aria-hidden="true">'+(state==='done'?'✓':state==='now'?'●':'○')+'</span><div><h3>'+esc(title)+'</h3><p>'+esc(body)+'</p><small>'+esc(meta)+'</small></div>'+(link?'<a href="'+link+'">Review ↗</a>':'')+'</li>';
+ }
+ let currentAssigned=false;
+ const status=gap=>{if(gap!==null&&gap<=.005)return 'done';if(!currentAssigned){currentAssigned=true;return 'now';}return 'later';};
+ let out=row('Reach your initial safety floor',status(j.floor.gap),j.floor.gap>.005?'Save '+dollars(j.floor.gap)+' more in accessible bank cash.':'Initial cash-backed floor reached.',date(j.floor.date)+(j.floor.next>0?' · next month forecast '+dollars(j.floor.next):''),'goals.html');
+ out+=row('Complete the full emergency fund',status(j.emergency.gap),j.emergency.gap===null?'Set your emergency target.':j.emergency.gap>0?'Save another '+dollars(Math.max(0,j.emergency.gap-j.floor.gap))+' after the initial floor (total remaining '+dollars(j.emergency.gap)+').':'Full goal recorded as funded.',date(j.emergency.date),'goals.html');
+ for(const a of j.reserves)out+=row(a.name,status(a.gap),a.gap>0?'Set aside '+dollars(a.gap)+' more for this reserve.':'Recorded reserve funded.',date(a.date)+(a.next>0?' · next month '+dollars(a.next):''),'goals.html');
+ out+=row('Build education and retirement milestones','later','Keep both long-term goals on track; review the ultimate targets annually.','See progress and deadlines below.','goals.html');
+ out+=row('Build a separate fixed-deposit pot','later','Accumulate '+dollars(j.deposit.target)+' of new surplus outside the emergency floor and goal assignments. Compare short-duration deposits only after upcoming bills are covered.',j.deposit.date?'Earliest illustrative accumulation: '+j.deposit.date:'Not yet supported by the conservative forecast.',null);
+ out+=row('Start regular retirement contributions','later','Consider up to '+dollars(j.invest.amount)+'/month once the deposit pot and safety goals are actually funded and three months of reliable surplus remain. For Singapore Savings Bonds, accumulate to the applicable minimum before applying.',j.invest.date?'Earliest illustrative review: '+j.invest.date:'Not yet supported; review when cash flow improves.',null);
+ holder.innerHTML=out;
+ note.textContent='Single-income forecast capped at '+dollars(j.income)+'/month; no positive forecast boosts, no bonus or raise. Retains existing goal allocations and expense reductions; '+dollars(j.buffer)+'/month additional spare-cash margin for investing. Priorities can overlap; dates are estimates, not cash balances. Cash and investment actions require your review; nothing is moved automatically.';
+ const annual=j.annual.map(a=>'<section class="vf-plan-row"><div><b>'+esc(a.name)+'</b><small>Annual · within '+esc(a.category)+' budget</small></div><strong>'+esc(dollars(a.target))+'/yr</strong><details><summary>Care schedule</summary>'+a.items.map(i=>'<p>'+esc(i[0])+' · '+esc(i[1])+' · '+esc(dollars(i[2]))+'</p>').join('')+'<p>Review actual coverage and roll over only available cash; no duplicate goal assignment.</p></details></section>').join('');
+ const long=j.long.map(a=>'<section class="vf-plan-row"><div><b>'+esc(a.name)+'</b><small>Long term · '+esc(a.due)+'</small></div><strong>'+esc(dollars(a.ultimate))+'</strong><div class="vf-goal-track"><div class="vf-goal-fill" style="width:'+vfPct(a.saved,a.ultimate)+'%"></div></div><p>Actual cash-backed '+esc(dollars(a.saved))+' · next milestone '+esc(a.first===null?'Not set':dollars(a.first))+' · '+esc(a.completion||'Completion unverified')+'</p><details><summary>Planning assumption</summary><p>'+esc(a.description)+'</p></details></section>').join('');
+ planned.innerHTML='<h3>Annual care plans</h3>'+annual+'<h3>Long-term milestones</h3>'+long;
+}
+
+function renderDailyOverview(d,policy=null){
+ if(typeof JourneyEngine!=="undefined")renderJourney(d,policy);
  renderRiskWatch(d);
  const b=d.budget,floor=d.floor,over=[...b.bills.rows,...b.monthly.rows].filter(r=>r.over>.005).sort((a,b)=>b.over-a.over);
  const needs=d.goals.filter(g=>g.group==='Needs'&&!g.covered),atRisk=needs.find(g=>g.risk||g.conditional>.005);
@@ -212,10 +237,13 @@ async function refreshDailyOverview(){
  try{
   const workbook=XLSX.read(await downloadExcelFile(true),{type:'array'});
   await Promise.all([import('./insurance-engine.js?v=month-overrides-1'),import('./tax-engine.js?v=tax-2'),import('./tax-storage.js?v=tax-2'),import('./property-tax-engine.js?v=1'),import('./property-tax-storage.js?v=1')]);
-  await import('./goals.js?v=daily-overview-1');
-  const result=await window.calculateFinancePlanFromWorkbook(workbook,{dailyOverview:true});
+  await import('./goals.js?v=journey-1');
+  const sheet=workbook.Sheets[ROADMAP_SHEET];
+  let policy=null;
+  try{policy=JourneyEngine.validate(RoadmapEngine.decode([[sheet?.A1?.v,sheet?.B1?.v]])?.plan?.journey);}catch{}
+  const result=await window.calculateFinancePlanFromWorkbook(workbook,{dailyOverview:true,roadmapPolicy:policy});
   if(!result.daily)throw Error('Daily overview unavailable.');
-  renderDailyOverview(result.daily);dailyLoadedDay=dailyDay();
+  renderDailyOverview(result.daily,policy);dailyLoadedDay=dailyDay();
  }catch(e){el('dailyStatus').textContent='Daily overview unavailable. Refresh to retry; no financial records were changed.';console.error('Daily overview failed',e);}
  finally{dailyInFlight=false;el('dailyRefresh').disabled=false;}
 }

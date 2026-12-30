@@ -66,7 +66,7 @@ if (futureSalaryBudgetOverrideRaw !== null && futureSalaryBudgetOverrideRaw !== 
 // ─── Entry Point ──────────────────────────────────────────────────
 
 // Imported as a module by the dashboard to keep the Goals calculation isolated.
-window.calculateFinancePlanFromWorkbook = async function(workbook, { dailyOverview = false } = {}) {
+window.calculateFinancePlanFromWorkbook = async function(workbook, { dailyOverview = false, roadmapPolicy = null } = {}) {
   const sheet = workbook.Sheets["Budget Setup"];
   const transactions = workbook.Sheets[CONFIG.sheetName];
   if (!sheet || !transactions) throw new Error("Goal budget data is unavailable.");
@@ -86,6 +86,13 @@ window.calculateFinancePlanFromWorkbook = async function(workbook, { dailyOvervi
   historicalStats=computeHistoricalStats(allTxForGoals);
   goalsData=readGoalsFromSheet(sheet);
   loadIncomeBoosts(sheet);
+  // Roadmap-only stress projection: do not change the normal Goals forecast,
+  // user settings or workbook. Exclude uncertain positive adjustments.
+  const conservative = dailyOverview && roadmapPolicy && Number.isFinite(roadmapPolicy.incomeCap) && roadmapPolicy.incomeCap>0;
+  if(conservative){
+    historicalStats={...historicalStats,avgMonthlyIncome:Math.min(historicalStats.avgMonthlyIncome||roadmapPolicy.incomeCap,roadmapPolicy.incomeCap)};
+    incomeBoosts=incomeBoosts.filter(b=>_boostSignedAmount(b)<0);
+  }
   return withGoalCalculationCache(()=>{
     const position=computeDeployableBalance();
     const emergencyGoal=goalsData.find(goal=>accountKey(goal.name)==="emergency fund");
@@ -100,13 +107,13 @@ window.calculateFinancePlanFromWorkbook = async function(workbook, { dailyOvervi
       nextAdjustment:next.adjustment,nextAvailable:next.available,nextDeficit:next.carryOut,
       nextMonth:model.fullLabels[1],salarySampleCount:historicalStats.salarySampleCount,
       emergencyTarget,emergencySaved,emergencyDeadline:emergencyGoal?.endDate||"",
-      ...(dailyOverview ? {daily:buildRoadmapDailyOverview(position,model,reconciliation)} : {})
+      ...(dailyOverview ? {daily:buildRoadmapDailyOverview(position,model,reconciliation,conservative?roadmapPolicy:null)} : {})
     };
   });
 };
 
 // Read-only daily view for the roadmap. No assignments or workbook cells are changed.
-function buildRoadmapDailyOverview(position, model, reconciliation) {
+function buildRoadmapDailyOverview(position, model, reconciliation, policy=null) {
   const now=new Date(), today=new Date(now.getFullYear(),now.getMonth(),now.getDate());
   const budget=position.budgetPosition;
   const recent=allTxForGoals.map((row,index)=>({row,index,date:parseExcelDate(row["Date"])}))
@@ -123,9 +130,20 @@ function buildRoadmapDailyOverview(position, model, reconciliation) {
     const short=projected===null?null:Math.max(0,target-projected);
     const risk=recurringRisk||(!covered&&(deadline!==null&&deadline<0||short>.005));
     const status=recurringRisk?"Review recurring payments":risk?"Deadline or buffer at risk":conditional>.005?"Includes conditional funding":covered?"Funded in plan":deadline===null?"No deadline":projected===null?"Beyond forecast": "On track by month";
-    return {name:g.name,group:g.group,target,saved,conditional,status,risk,deadline:goalsData[i]?.endDate||"",covered:covered&&!risk&&!conditional};
+    const completionMonth=Number.isInteger(g.completedAt)&&g.completedAt>=0&&g.completedAt<model.MONTHS?g.completedAt:null;
+    return {name:g.name,group:g.group,target,saved,conditional,status,risk,deadline:goalsData[i]?.endDate||"",covered:covered&&!risk&&!conditional,
+      recurring:!!g.recurringKind,cashBacked:Math.max(0,Math.min(target,saved-(funding.claims||0)-(funding.unbacked||0))),completionMonth,completionLabel:completionMonth===null?null:model.fullLabels[completionMonth],nextAllocation:Math.max(0,model.allocationData[i]?.[1]||0)};
   }).sort((a,b)=>Number(b.group==="Needs")-Number(a.group==="Needs")||Number(b.risk)-Number(a.risk)||Number(a.covered)-Number(b.covered)||(a.deadline||"9999").localeCompare(b.deadline||"9999"));
-  return {month:now.toLocaleDateString("en-SG",{month:"long",year:"numeric"}),floor:emergencyFloorStatus(position,goalAssignmentFunding(position)),budget,goals,recent,unassigned:reconciliation.free,cashAfterReserve:Math.max(0,position.deployable-reconciliation.protection.cashReserved),nextDeficit:model.monthLedger[1]?.carryOut,asOf:now.toISOString()};
+  const projection=policy?{
+    income:historicalStats.avgMonthlyIncome,
+    floorReadyMonth:model.emergencyFloor.readyAt>=0?model.emergencyFloor.readyAt:null,
+    floorReadyLabel:model.emergencyFloor.readyAt>=0?model.fullLabels[model.emergencyFloor.readyAt]:null,
+    floorNext:Math.max(0,(model.emergencyFloor.progress?.[1]||0)-(model.emergencyFloor.progress?.[0]||0)),
+    cashUnassigned:Math.max(0,Math.min(reconciliation.free,(position.currentMonthCash??0)-reconciliation.protection.cashReserved-reconciliation.assigned)),
+    months:model.monthLedger.slice(1).map((l,i)=>({index:i+1,label:model.fullLabels[i+1],deficit:l.carryOut||0,
+      freshSurplus:Math.max(0,Math.min(l.base||0,Math.max(0,historicalStats.avgMonthlyIncome-l.budget+Math.min(0,l.adjustment||0)))-Math.max(0,l.allocated||0))}))
+  }:null;
+  return {projection,month:now.toLocaleDateString("en-SG",{month:"long",year:"numeric"}),floor:emergencyFloorStatus(position,goalAssignmentFunding(position)),budget,goals,recent,unassigned:reconciliation.free,cashAfterReserve:Math.max(0,position.deployable-reconciliation.protection.cashReserved),nextDeficit:model.monthLedger[1]?.carryOut,asOf:now.toISOString()};
 }
 
 async function loadGoalsPage(forceRefresh = false) {
@@ -163,6 +181,13 @@ async function loadGoalsPage(forceRefresh = false) {
     const pendingClaimsForGoals = computePendingClaimSummary(allTxForGoals);
     log(`Pending claims detected: ${pendingClaimsForGoals.count} row(s), ${formatCurrency(pendingClaimsForGoals.total)}.`);
 
+    // Read-only annual / long-range planning overlays from the private workbook.
+    window.fintrackJourneyPolicy=null;
+    try{
+      const sheet=workbook.Sheets["Fintrack Roadmap"];
+      const plan=JSON.parse(String(sheet?.B1?.v||"{}")).plan;
+      if(sheet?.A1?.v==="Fintrack roadmap v1" && typeof JourneyEngine!=="undefined")window.fintrackJourneyPolicy=JourneyEngine.validate(plan?.journey);
+    }catch{}
     // Goals
     goalsData = readGoalsFromSheet(budgetSheet);
     loadIncomeBoosts(budgetSheet);
