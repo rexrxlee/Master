@@ -66,7 +66,7 @@ if (futureSalaryBudgetOverrideRaw !== null && futureSalaryBudgetOverrideRaw !== 
 // ─── Entry Point ──────────────────────────────────────────────────
 
 // Imported as a module by the dashboard to keep the Goals calculation isolated.
-window.calculateFinancePlanFromWorkbook = async function(workbook, { dailyOverview = false, roadmapPolicy = null } = {}) {
+window.calculateFinancePlanFromWorkbook = async function(workbook, { dailyOverview = false, roadmapPolicy = null, forecastView = false } = {}) {
   const sheet = workbook.Sheets["Budget Setup"];
   const transactions = workbook.Sheets[CONFIG.sheetName];
   if (!sheet || !transactions) throw new Error("Goal budget data is unavailable.");
@@ -107,6 +107,7 @@ window.calculateFinancePlanFromWorkbook = async function(workbook, { dailyOvervi
       nextAdjustment:next.adjustment,nextAvailable:next.available,nextDeficit:next.carryOut,
       nextMonth:model.fullLabels[1],salarySampleCount:historicalStats.salarySampleCount,
       emergencyTarget,emergencySaved,emergencyDeadline:emergencyGoal?.endDate||"",
+      ...(forecastView ? {forecast:buildRoadmapForecastView(model)} : {}),
       ...(dailyOverview ? {daily:buildRoadmapDailyOverview(position,model,reconciliation,conservative?roadmapPolicy:null)} : {})
     };
   });
@@ -4682,3 +4683,99 @@ function insuranceReserveForMonth(month) {
   if (!goalsInsuranceState?.linkedName) return 0;
   return FinInsurance.reserve(goalsInsuranceState,month.getFullYear()+'-'+String(month.getMonth()+1).padStart(2,'0')+'-01');
 }
+
+function roadmapCompactMoney(value) {
+  return Math.round((Number(value) || 0) * 100) / 100;
+}
+function roadmapCompactGoalTargetWithBuffer(idx) {
+  const goal = goalsData[idx];
+  return goal ? goal.target * (1 + (goal.goalBuffer || 0) / 100) : 0;
+}
+function roadmapCompactRecordedForGoal(idx) {
+  const goal = goalsData[idx];
+  if (!goal) return 0;
+  return roadmapCompactMoney(Math.min(roadmapCompactGoalTargetWithBuffer(idx), Math.max(0, getSavedViaTransactions(goal.name))));
+}
+function roadmapCompactGoalDaysUntilDeadline(idx) {
+  const goal = goalsData[idx];
+  const deadline = _parseGoalDateValue(goal?.endDate);
+  if (!deadline) return null;
+  const today = new Date();
+  today.setHours(0, 0, 0, 0);
+  deadline.setHours(0, 0, 0, 0);
+  return Math.ceil((deadline - today) / 86400000);
+}
+function roadmapCompactGoalNeedsCashNow(idx) {
+  const days = roadmapCompactGoalDaysUntilDeadline(idx);
+  return days !== null && days <= 31;
+}
+function roadmapCompactRequiredAssignedToday(idx) {
+  if(goalsData[idx]?.insuranceManaged){const now=FinInsurance.today();const d=new Date(now+'T12:00:00Z');d.setUTCDate(d.getUTCDate()+31);const cutoff=d.toISOString().slice(0,10);return FinInsurance.funding(goalsInsuranceState,0,now).filter(m=>m.fundBy<=cutoff).reduce((s,m)=>s+m.amount,0);}
+  if (!roadmapCompactGoalNeedsCashNow(idx)) return 0;
+  return roadmapCompactMoney(Math.max(0, roadmapCompactGoalTargetWithBuffer(idx)));
+}
+function roadmapGetCompactFundingOrder() {
+  return getPrioritizedGoalIndexes();
+}
+function roadmapGoalSpendScenario(amount, sourceIndex=null) {
+  const originalCompute=computeDeployableBalance, dep=originalCompute();
+  const saved=goalsData.map(g=>Number(g.manualSaved||0));
+  const limit=sourceIndex===null?dep.deployable:Math.min(dep.deployable,goalAssignmentFunding(dep)[sourceIndex]?.cash||0);
+  if(!Number.isFinite(amount)||amount>limit+.001||(amount<0&&sourceIndex!==null))return null;
+  let remaining=amount;
+  if(sourceIndex!==null){goalsData[sourceIndex].manualSaved=Math.max(0,saved[sourceIndex]-remaining);remaining=0;}
+  else {
+    remaining=Math.max(0,remaining-Math.max(0,dep.deployable-saved.reduce((s,n)=>s+n,0)));
+    for(const i of roadmapGetCompactFundingOrder().slice().reverse()){
+      const used=Math.min(remaining,saved[i]);goalsData[i].manualSaved=saved[i]-used;remaining-=used;
+    }
+  }
+  try {
+    computeDeployableBalance=()=>{
+      if(!Number.isFinite(dep.rawSavings))return {...dep,deployable:Math.max(0,dep.deployable-amount)};
+      const position=CashRules.cashPosition(dep.rawSavings-amount,ccOwed,dep.unpaidGoalBills,dep.remainingMonthlyExpenseBudget,{total:dep.futureSalaryHold,details:dep.futureSalaryHoldDetails||[]});
+      return {...dep,rawSavings:dep.rawSavings-amount,deployable:position.afterBudget,currentMonthCash:position.cash,currentCashShortfall:position.shortfall,futureSalaryGoalBuckets:position.buckets,futureSalaryGoalBucketTotal:position.bucketTotal};
+    };
+    const model=buildGoalProjectionModel(18,60);
+    const floor=emergencyFloorStatus(computeDeployableBalance());
+    const floorGap=floor.gap;
+    const assigned=goalsData.reduce((s,g)=>s+Number(g.manualSaved||0),0);
+    const nearNeed=goalsData.reduce((s,g,i)=>s+Math.max(0,roadmapCompactRequiredAssignedToday(i)-roadmapCompactRecordedForGoal(i)),0);
+    const ok=(amount<=0||floorGap<.005) && assigned<=goalAssignableFunds(dep)-amount+.001 && nearNeed<=goalAssignableFunds(dep)-amount+.001 &&
+      !(dep.currentCashShortfall>0.005) && !model.monthLedger.some(m=>m.carryOut>.005) && model.goalState.every((g,i)=>{
+        if(g.insuranceMilestones)return !g.insuranceUnverified&&g.insuranceMilestones.filter(m=>m.inRange).every(m=>m.gap<.005);
+        if(g.deadlineMo===null||g.deadlineMo>=model.MONTHS)return false;
+        return model.progressDollars[i][Math.max(0,g.deadlineMo)]>=g.effectiveTarget-.005;
+      });
+    return {ok,model,floorGap,cashGap:Math.max(0,assigned-(goalAssignableFunds(dep)-amount),nearNeed-(goalAssignableFunds(dep)-amount),dep.currentCashShortfall||0),carryGap:Math.max(0,...model.monthLedger.map(m=>m.carryOut||0))};
+  } finally {computeDeployableBalance=originalCompute;goalsData.forEach((g,i)=>{g.manualSaved=saved[i];});}
+}
+function roadmapComputeSpendingRoom(sourceIndex=null) {
+  const dep=computeDeployableBalance();
+  if(emergencyFloorStatus(dep).gap>.005||!roadmapGoalSpendScenario(0,sourceIndex)?.ok)return 0;
+  let lo=0,hi=Math.floor(Math.max(0,sourceIndex===null?dep.deployable:Math.min(dep.deployable,goalAssignmentFunding(dep)[sourceIndex]?.cash||0))*100);
+  // Cent precision, checked at every trial against ALL deadlines and renewals.
+  while(lo<hi){const mid=Math.ceil((lo+hi)/2);if(roadmapGoalSpendScenario(mid/100,sourceIndex)?.ok)lo=mid;else hi=mid-1;}
+  return lo/100;
+}
+
+
+// Read-only visualization data. Future monthly allocations exclude current assignments.
+function buildRoadmapForecastView(model){
+  const months=model.monthLedger.slice(1).map((l,i)=>{
+    const m=i+1;
+    const goals=model.goalState.map((g,j)=>({name:g.name,group:g.group,amount:Math.max(0,model.allocationData[j]?.[m]||0),advance:Math.max(0,model.advanceAllocationData?.[j]?.[m]||0)}));
+    return {label:model.fullLabels[m],salary:l.salary,budget:l.budget,adjustment:l.adjustment,surplusIn:l.surplusIn,unallocated:l.unallocated,deficit:l.carryOut,received:!!l.recordedSalary,goals,total:goals.reduce((sum,g)=>sum+g.amount,0)};
+  });
+  const goals=model.goalState.map((g,i)=>{
+    const deadline=g.deadlineMo,unknown=g.insuranceMilestones?!!g.insuranceUnverified:deadline===null||deadline>=model.MONTHS;
+    const gap=g.insuranceMilestones?Math.max(0,...g.insuranceMilestones.filter(m=>m.inRange).map(m=>m.gap||0)):unknown?null:Math.max(0,g.effectiveTarget-(model.progressDollars[i]?.[Math.max(0,deadline)]||0));
+    return {name:g.name,index:i,group:g.group,target:g.effectiveTarget,saved:Math.max(0,g.initialSaved),gap,unknown,completion:g.completedAt===null?null:model.fullLabels[g.completedAt]||null};
+  });
+  return {months,goals,cash:Math.max(0,computeDeployableBalance().deployable)};
+}
+window.previewRoadmapGoalCash=function(delta){
+  const result=withGoalCalculationCache(()=>roadmapGoalSpendScenario(-Number(delta)));
+  return result?{ok:result.ok,floorGap:result.floorGap,cashGap:result.cashGap,carryGap:result.carryGap,forecast:buildRoadmapForecastView(result.model)}:null;
+};
+window.roadmapGoalSpendingRoom=function(index=null){return withGoalCalculationCache(()=>roadmapComputeSpendingRoom(index));};
