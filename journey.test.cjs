@@ -1,0 +1,12 @@
+const assert=require('node:assert/strict'),J=require('./journey-engine.js');
+const policy={version:1,incomeCap:5000,cashBuffer:200,depositTarget:10000,investMonthly:300,annual:[{name:'Routine care',category:'Medical',target:1200,items:[['Dental','Annual',1200]]}],longTerm:[{name:'Retirement',ultimate:500000,due:'2048',description:'Illustrative'}]};
+const goal={name:'Emergency Fund',target:30000,cashBacked:30000,covered:true,risk:false,conditional:0,group:'Needs',recurring:false,completionMonth:0,completionLabel:'Now'};
+const months=Array.from({length:18},(_,i)=>({index:i+1,label:'Month '+(i+1),freshSurplus:2200,deficit:0}));
+const input={floor:{funded:10000,target:10000,gap:0},goals:[goal],unassigned:0,nextDeficit:0,projection:{income:5000,floorReadyMonth:0,floorReadyLabel:'Now',cashUnassigned:0,months}};
+let j=J.steps(input,policy);assert.equal(j.deposit.date,'Month 5');assert.equal(j.invest.date,'Month 8');assert.equal(j.deposit.blocked,true);assert.equal(j.invest.blocked,true);
+j=J.steps({...input,floor:{funded:5000,target:10000,gap:5000},projection:{...input.projection,floorReadyMonth:null}},policy);assert.equal(j.deposit.date,null);
+j=J.steps({...input,goals:[{...goal,risk:true}]},policy);assert.equal(j.deposit.date,null);assert.equal(j.invest.date,null);
+j=J.steps({...input,projection:{...input.projection,months:months.map(m=>({...m,freshSurplus:200}))}},policy);assert.equal(j.deposit.date,null);
+assert.equal(J.validate({...policy,annual:[{name:'bad',category:'Medical',target:10,items:[['A','year',5]]}]}),null);
+assert.equal(J.steps(input,null),null);
+console.log('Journey gating, single-count surplus, margin, conditional dates, invalid configuration passed.');
