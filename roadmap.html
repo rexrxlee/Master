@@ -72,6 +72,16 @@
 .vf-risk-detail{font-size:11px;color:var(--muted);line-height:1.42;overflow-wrap:anywhere;display:block}
 @media(max-width:900px){.vf-risk-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.vf-risk-item:nth-child(2n+1){border-left:0;padding-left:0}.vf-risk-item:nth-child(n+3){border-top:1px solid var(--vf-line);margin-top:11px;padding-top:11px}}
 @media(max-width:430px){.vf-risk-watch{padding:14px 16px}.vf-risk-item{padding-right:8px;padding-left:10px}.vf-risk-title{font-size:12px}}
+
+.vf-journey{margin:14px 0;background:var(--surface);border:1px solid var(--vf-line);border-radius:15px;padding:20px}
+.vf-journey h2{font-size:19px;letter-spacing:-.03em;margin:0 0 4px}.vf-journey>p{color:var(--muted);font-size:12px;line-height:1.5}
+.vf-journey-list{list-style:none;padding:0;margin:16px 0;display:grid;gap:0}
+.vf-journey-step{position:relative;display:grid;grid-template-columns:28px minmax(0,1fr) auto;gap:12px;padding:12px 0;align-items:start;border-bottom:1px solid var(--vf-line)}
+.vf-journey-step:last-child{border-bottom:0}.vf-journey-node{display:grid;place-items:center;width:26px;height:26px;border:1px solid var(--vf-line);border-radius:50%;font-size:13px;color:var(--muted)}
+.vf-journey-step.now .vf-journey-node{background:#235a4b;color:white;border-color:#235a4b}.vf-journey-step.done .vf-journey-node{color:#26705b;background:#e5f3ec}
+.vf-journey-step h3{font-size:15px;margin:1px 0 4px}.vf-journey-step p{font-size:13px;line-height:1.4;margin:0 0 4px}.vf-journey-step small{color:var(--muted);font-size:11px;line-height:1.4}.vf-journey-step a{font-size:11px;color:var(--muted);white-space:nowrap;text-decoration:none}
+.vf-journey-plans h3{font-size:14px;margin:12px 0 8px}.vf-plan-row{border-top:1px solid var(--vf-line);padding:12px 0;display:grid;grid-template-columns:minmax(0,1fr) auto;gap:5px 12px;align-items:start}.vf-plan-row small{display:block;color:var(--muted);font-size:11px;margin-top:4px}.vf-plan-row>strong{font-size:14px}.vf-plan-row details,.vf-plan-row>p,.vf-plan-row>.vf-goal-track{grid-column:1/-1}.vf-plan-row p,.vf-plan-row summary{font-size:12px;color:var(--muted);line-height:1.4;margin:4px 0}.vf-plan-row summary{cursor:pointer}.vf-plan-row>.vf-goal-track{height:6px}
+@media(max-width:500px){.vf-journey{padding:14px}.vf-journey-step{grid-template-columns:26px minmax(0,1fr);gap:8px}.vf-journey-step a{grid-column:2}}
 </style></head>
 <body onload="initRoadmap()"><aside class="sidebar"><div class="sidebar-brand"><span class="brand-icon">◈</span><span class="brand-name">Fintrack</span></div><nav class="sidebar-nav">
 <a href="index.html" class="nav-item">▦ Dashboard</a><a href="goals.html" class="nav-item">◎ Goals</a><a href="roadmap.html" class="nav-item active" aria-current="page">Financial Roadmap</a><a href="tax.html" class="nav-item">Personal Tax</a><a href="insurance.html" class="nav-item">Insurance</a><a href="monthly-budget.html" class="nav-item">▤ Budget</a><a href="add-transaction.html" class="nav-item">＋ Add Transaction</a><a href="accounts.html" class="nav-item">▣ Accounts &amp; Setup</a></nav><div class="sidebar-status"><p id="status"></p></div></aside>
@@ -87,6 +97,7 @@
     <li><span class="vf-node" aria-hidden="true">↗</span><div class="vf-path-label"><strong>Build wealth</strong><small>Education, lifestyle &amp; savings</small></div></li>
     <li><span class="vf-node" aria-hidden="true">✓</span><div class="vf-path-label"><strong>Financial freedom</strong><small>Aim to retire at 55</small></div></li>
   </ol></div>
+  <section class="vf-journey" aria-labelledby="journeyHeading"><h2 id="journeyHeading">Your next steps</h2><p>In order, with amounts and estimated timing from your saved plan.</p><ol class="vf-journey-list" id="journeySteps"></ol><p id="journeyNote"></p><p class="vf-note">Planning guidance, not a financial adviser. Compare actual rates and liquidity before any purchase. <a href="https://www.moneysense.gov.sg/investments/save-or-invest/" target="_blank" rel="noopener">MoneySense</a> · <a href="https://www.mas.gov.sg/bonds-and-bills/singapore-savings-bonds" target="_blank" rel="noopener">MAS Savings Bonds</a> (redemption proceeds arrive the following month).</p><details class="vf-more"><summary>Annual care &amp; long-term targets</summary><div class="vf-journey-plans" id="journeyPlans"></div></details></section>
   <div class="vf-board">
    <div class="vf-left"><div class="vf-section-head"><h3 id="dailyBudgetTitle">Budget</h3><a class="vf-link" href="monthly-budget.html">View budget ↗</a></div><div id="dailyBudget"></div>
     <section class="vf-recent"><div class="vf-section-head"><h3>Recent spending</h3><a class="vf-link" href="index.html">Transactions ↗</a></div><div id="dailyRecent"></div><p class="vf-note" style="margin-top:7px">Relative size of latest recorded expenses.</p></section>
@@ -124,4 +135,4 @@
 </details></div></main>
 <script>
 function applyGlobalNav(hidden){document.body.classList.toggle("nav-hidden",hidden);const b=document.getElementById("globalNavToggle");b.textContent=hidden?"☰":"‹";b.setAttribute("aria-label",hidden?"Show navigation":"Hide navigation");}function toggleGlobalNav(){const hidden=!document.body.classList.contains("nav-hidden");localStorage.setItem("fintrackNavHidden",hidden?"true":"false");applyGlobalNav(hidden);}function initGlobalNav(){const saved=localStorage.getItem("fintrackNavHidden");applyGlobalNav(saved==="true"||(saved===null&&window.innerWidth<=768));}
-</script><script src="config.js"></script><script src="onedrive.js?v=quiet-sync-1"></script><script src="business.js"></script><script src="cash-rules.js?v=cashflow-reserve-1"></script><script src="roadmap-engine.js?v=1"></script><script src="roadmap.js?v=risk-watch-1"></script></body></html>
+</script><script src="config.js"></script><script src="onedrive.js?v=quiet-sync-1"></script><script src="business.js"></script><script src="cash-rules.js?v=cashflow-reserve-1"></script><script src="roadmap-engine.js?v=1"></script><script src="journey-engine.js?v=1"></script><script src="roadmap.js?v=journey-1"></script></body></html>
