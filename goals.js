@@ -4760,10 +4760,10 @@ function roadmapComputeSpendingRoom(sourceIndex=null) {
 }
 
 
-// Read-only visualization data. Future monthly allocations exclude current assignments.
+// Read-only presentation data from the same allocator. Current-month allocations
+// are proposed; manual assignments exclude advance cash that appears in its salary month.
 function buildRoadmapForecastView(model){
-  const months=model.monthLedger.slice(1).map((l,i)=>{
-    const m=i+1;
+  const months=model.monthLedger.map((l,m)=>{
     const goals=model.goalState.map((g,j)=>({name:g.name,group:g.group,amount:Math.max(0,model.allocationData[j]?.[m]||0),advance:Math.max(0,model.advanceAllocationData?.[j]?.[m]||0)}));
     return {label:model.fullLabels[m],salary:l.salary,budget:l.budget,adjustment:l.adjustment,surplusIn:l.surplusIn,unallocated:l.unallocated,deficit:l.carryOut,received:!!l.recordedSalary,goals,total:goals.reduce((sum,g)=>sum+g.amount,0)};
   });
@@ -4772,7 +4772,25 @@ function buildRoadmapForecastView(model){
     const gap=g.insuranceMilestones?Math.max(0,...g.insuranceMilestones.filter(m=>m.inRange).map(m=>m.gap||0)):unknown?null:Math.max(0,g.effectiveTarget-(model.progressDollars[i]?.[Math.max(0,deadline)]||0));
     return {name:g.name,index:i,group:g.group,target:g.effectiveTarget,saved:Math.max(0,g.initialSaved),gap,unknown,completion:g.completedAt===null?null:model.fullLabels[g.completedAt]||null};
   });
-  return {months,goals,cash:Math.max(0,computeDeployableBalance().deployable)};
+  // Retain separate payment-year rows and exact monthly allocations; do not
+  // mix the next-cycle target with later renewals, or count recorded spending.
+  const timelineRows=model.goalState.flatMap((g,i)=>{
+    const years=model.recurringYearRows?.[i];
+    const rows=years?.length?years:[{...g,allocation:model.allocationData[i]}];
+    return rows.map(row=>{
+      const checkpoints=row.insuranceMilestones;
+      const deadline=row.deadlineMo;
+      const unknown=checkpoints?checkpoints.some(m=>!m.inRange):deadline===null||deadline>=model.MONTHS;
+      const gap=checkpoints?Math.max(0,...checkpoints.filter(m=>m.inRange).map(m=>m.gap||0)):goals[i].gap;
+      const assigned=Math.max(0,Number(row.manualAssigned)||0);
+      return {name:row.name,index:i,group:g.group,target:Math.max(0,row.effectiveTarget||0),
+        saved:Math.max(0,(row.initialSaved||0)+(row.advanceAssigned||0)),assigned,
+        deadline,deadlines:checkpoints?checkpoints.map(m=>m.deadlineMo):deadline===null?[]:[deadline],
+        gap,unknown,completion:row.completedAt===null?null:model.fullLabels[row.completedAt]||null,
+        allocations:Array.from({length:model.MONTHS},(_,m)=>Math.max(0,row.allocation?.[m]||0))};
+    });
+  });
+  return {months,goals,timelineRows,cash:Math.max(0,computeDeployableBalance().deployable)};
 }
 window.previewRoadmapGoalCash=function(delta){
   const result=withGoalCalculationCache(()=>roadmapGoalSpendScenario(-Number(delta)));
