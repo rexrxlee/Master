@@ -26,7 +26,7 @@ const elements=new Map();function element(id){if(!elements.has(id))elements.set(
 const container=element('goalsContainer');Object.defineProperty(container,'innerHTML',{set(html){this.html=html;for(const m of html.matchAll(/\bid="([^"]+)"/g))element(m[1]);},get(){return this.html||'';}});
 ctx.document.getElementById=id=>elements.get(id)||null;
 run(`renderIncomeBoostsPanel=()=>{};renderClarityPage();`);
-assert.ok(container.html.includes('Monthly plan'));assert.ok(element('compactGoalSummary').innerHTML.includes('Cash for goals today'));assert.ok(element('gcBreakdown_0').innerHTML.includes('Premiums'));
+assert.ok(container.html.includes('Manage goals'));assert.ok(container.html.includes('Financial forecast'));assert.ok(!container.html.includes('Monthly plan'));assert.ok(element('compactGoalSummary').innerHTML.includes('Cash for goals today'));assert.ok(container.html.includes('Manage policies / record payment'));assert.ok(container.html.includes('gcCash_0'));assert.ok(!container.html.includes('gcBreakdown_0'));
 run(`compactSmartAssign();`);assert.ok(run('goalsData.reduce((s,g)=>s+g.manualSaved,0)<=computeDeployableBalance().deployable+.001'));
 assert.ok(run('compactPlanChanged()'),'Suggestion is a draft');run('resetCompactPlan()');assert.equal(run('compactPlanChanged()'),false);
 console.log('Goals UI renderer, forecast, suggested assignment and reset preview passed.');
@@ -44,6 +44,7 @@ assert.equal(ctx.sample.sampleTotal,4000);
 assert.equal(ctx.sample.sampleRows[2].included,false);
 assert.match(ctx.sample.sampleRows[2].reason,/spike/);
 assert.equal(ctx.sample.sampleRows[3].included,false);
+element('compactGoalTimeline');element('gcHorizon').value='12';
 run(`historicalStats={avgMonthlyIncome:2000,salarySampleRows:sample.sampleRows,salarySampleTotal:sample.sampleTotal,salarySampleCount:sample.sampleCount};
 goalsInsuranceState=null;goalsData=[{name:'Example',target:10000,manualSaved:0,endDate:'2027-12-31'}];
 savingsBalances.Savings=5000;ccOwed=0;allTxForGoals=[];budgetSummary={billsRows:[{category:'Rent',allocated:500}],monthlyRows:[]};

@@ -21,3 +21,23 @@ body.goals-clarity{--gc-ink:#183b3b;--gc-teal:#176a60;--gc-muted:#667b7c;--gc-li
 .gc-group-row th{padding:12px 10px!important;background:#e7f1ed;color:#254f43;font-size:15px;text-align:left!important;border-top:14px solid #fff}.gc-group-row small,.gc-goal-section h3 small{display:inline-block;font-size:12px;font-weight:400;margin-left:12px;color:#607773}.gi-table tbody[aria-label="Wants"] .gc-group-row th{background:#f0eef7;color:#524767}.gc-goal-section{margin:18px 0 26px}.gc-goal-section h3{padding:12px 14px;background:#e7f1ed;border-radius:8px;margin:0 0 12px;color:#254f43}.gc-goal-section[aria-label="Wants goals"] h3{background:#f0eef7;color:#524767}
 
 .gc-month-subsection{border-top:1px solid var(--gc-line);margin-top:16px;padding-top:14px}.gc-month-subsection h4{margin-bottom:6px}.gc-month-source details{margin:5px 0 12px;padding:9px 12px;background:#f7faf8;border:1px solid var(--gc-line);border-radius:7px}.gc-month-source details summary{cursor:pointer;font-size:12px;font-weight:600;color:var(--gc-teal)}.gc-month-source details p{color:var(--gc-muted);margin:8px 0}
+
+
+/* Goals is a compact editor; all progress/timing visuals live in Roadmap. */
+.gc-setup-toolbar,.gc-toolbar-actions{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
+.gc-setup-toolbar{margin:6px 0 13px}.gc-setup-toolbar h2{font-size:18px;margin:0}.gc-setup-toolbar small{font-size:12px;color:var(--gc-muted)}
+.goals-clarity .gc-kpis{grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}.goals-clarity .gc-kpi{padding:12px 15px;gap:4px;border-radius:10px}.goals-clarity .gc-kpi strong{font-size:22px;letter-spacing:-.4px}.goals-clarity .gc-kpi>span{font-size:12px}.goals-clarity .gc-kpi small{font-size:10px}.goals-clarity .gc-reconcile{margin:6px 0 12px}.goals-clarity .gc-reconcile summary{padding:9px 12px;font-size:12px}
+.gc-compact-panel{padding:12px 15px;margin:8px 0;border-radius:10px}.gc-compact-panel[open]>summary{margin-bottom:12px}.gc-compact-panel summary{font-size:13px}
+.gc-setup-group{margin:12px 0}.gc-setup-group h2{font-size:13px;margin:0 0 6px;color:var(--gc-teal);font-weight:700}
+.gc-setup-list{border:1px solid var(--gc-line);background:white;border-radius:10px;overflow:hidden}
+.gc-setup-row+.gc-setup-row{border-top:1px solid var(--gc-line)}
+.gc-setup-line{display:grid;grid-template-columns:minmax(155px,1.65fr) minmax(105px,1fr) minmax(90px,.85fr) minmax(100px,1fr) auto;align-items:center;gap:12px;padding:9px 13px}
+.gc-setup-name,.gc-setup-stat,.gc-setup-assignment{min-width:0;display:grid;gap:3px}
+.gc-setup-name strong{font-size:13px;overflow-wrap:anywhere}.gc-setup-name small,.gc-setup-stat small,.gc-setup-assignment span{font-size:10px;color:var(--gc-muted)}
+.gc-setup-stat b{font-size:12px;font-variant-numeric:tabular-nums}.gc-setup-assignment input{width:100%;min-width:0;box-sizing:border-box;padding:6px 8px;font-size:12px;font-variant-numeric:tabular-nums}
+.gc-edit-toggle{background:#fff;border:1px solid var(--gc-line);border-radius:6px;padding:7px 12px;color:var(--gc-teal);font-size:12px;font-weight:600;cursor:pointer}
+.gc-setup-edit{padding:6px 13px 12px;background:#f7faf9;border-top:1px solid var(--gc-line)}.gc-setup-edit .cg-setup-goal{border:none;padding:8px 0;background:none;margin:0}.gc-setup-edit .cg-heading>strong{display:none}.gc-setup-warning{background:#fff4e9;color:#995328;border:1px solid #f1d9c0;border-radius:8px;font-size:12px;padding:9px 12px}.gc-setup-warning a{color:inherit;font-weight:600}
+#compactGoalRows{padding:0}
+@media(max-width:650px){.goals-clarity .gc-kpis{gap:5px}.goals-clarity .gc-kpi.primary{grid-column:auto}.goals-clarity .gc-kpi{padding:9px 8px}.goals-clarity .gc-kpi strong{font-size:16px;overflow-wrap:anywhere}.goals-clarity .gc-kpi small{font-size:9px}.gc-setup-line{grid-template-columns:minmax(0,1fr) minmax(0,1fr) auto;gap:8px;padding:9px 11px}.gc-setup-name{grid-column:1/3}.gc-edit-toggle{grid-column:3;grid-row:1}.gc-setup-assignment{grid-row:2;grid-column:3;min-width:84px}.gc-toolbar-actions{width:100%;justify-content:space-between}.gc-setup-toolbar{gap:5px}}
+#goalsContainer{gap:8px}.gc-setup-group{margin:8px 0}
+@media(max-width:650px){#compactGoalRows{gap:4px}.gc-setup-line{grid-template-columns:minmax(0,1fr) minmax(0,1fr) 88px}.gc-setup-name small{font-size:11px}.gc-setup-assignment input{font-size:16px}.gc-edit-toggle{min-height:34px}.gc-setup-line .gc-setup-stat b{overflow-wrap:anywhere}}

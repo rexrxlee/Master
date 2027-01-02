@@ -244,7 +244,7 @@ async function refreshDailyOverview(){
  try{
   const workbook=XLSX.read(await downloadExcelFile(true),{type:'array'});
   await Promise.all([import('./insurance-engine.js?v=month-overrides-1'),import('./tax-engine.js?v=tax-2'),import('./tax-storage.js?v=tax-2'),import('./property-tax-engine.js?v=1'),import('./property-tax-storage.js?v=1')]);
-  await import('./goals.js?v=visual-cleanup-1');
+  await import('./goals.js?v=horizontal-forecast-2');
   const sheet=workbook.Sheets[ROADMAP_SHEET];
   let policy=null;
   try{policy=JourneyEngine.validate(RoadmapEngine.decode([[sheet?.A1?.v,sheet?.B1?.v]])?.plan?.journey);}catch{}
@@ -287,21 +287,41 @@ function setupRoadmapForecast(plan){
 }
 function renderForecastChart(){
  const plan=activeForecast;if(!plan)return;
- const months=plan.months.slice(0,Number(el('forecastHorizon').value)||12);
- const max=Math.max(1,...months.map(m=>m.total));
+ const months=plan.months.slice(0,Number(el('forecastHorizon').value)||24);
+ const rows=plan.timelineRows;
  forecastMonthIndex=Math.min(forecastMonthIndex,Math.max(0,months.length-1));
  const chart=el('forecastChart');
- chart.innerHTML=months.map((m,i)=>{
-  const needs=m.goals.filter(g=>g.group==='Needs').reduce((a,g)=>a+g.amount,0),wants=m.total-needs;
-  return '<button class="vf-month-button" type="button" data-month="'+i+'" aria-label="'+esc(m.label+' · '+dailyMoney(m.total))+'" aria-pressed="'+(i===forecastMonthIndex)+'" title="'+esc(m.label+' · '+dailyMoney(m.total))+'"><span class="vf-month-col"><i class="vf-want" style="height:'+Math.max(0,100*wants/max)+'px"></i><i class="vf-need" style="height:'+Math.max(0,100*needs/max)+'px"></i></span><small>'+esc(m.label.replace(/^([A-Za-z]{3})[A-Za-z]+/,'$1'))+'</small></button>';
+ // Use integer cents for the visible cells and sum those cents for the header.
+ const cents=n=>Math.round(Math.max(0,Number(n)||0)*100);
+ const money=n=>esc(dailyMoney(n/100));
+ const values=rows.map(r=>months.map((_,i)=>cents(r.allocations[i])+(i===0?cents(r.assigned):0)));
+ const totals=months.map((_,i)=>values.reduce((sum,r)=>sum+r[i],0));
+ const header='<thead><tr><th scope="col" class="vf-timeline-label">Goal / funding timing<small>Saved / target</small></th>'+months.map((m,i)=>'<th scope="col"><button class="vf-timeline-month" type="button" data-month="'+i+'" aria-pressed="'+(i===forecastMonthIndex)+'"><span>'+esc(m.label)+'</span><b>'+money(totals[i])+'</b>'+(i===0?'<small>Assigned + planned</small>':'')+'</button></th>').join('')+'</tr></thead>';
+ const body=['Needs','Wants'].map(group=>{
+  const members=rows.map((r,i)=>({r,i})).filter(({r})=>r.group===group);
+  if(!members.length)return '';
+  return '<tbody aria-label="'+group+'"><tr class="vf-timeline-group"><th scope="rowgroup" colspan="1">'+group+'</th><td colspan="'+months.length+'"></td></tr>'+members.map(({r,i})=>{
+    const ratio=r.target>0?Math.min(100,Math.max(0,100*r.saved/r.target)):0;
+    const pct=ratio<100?Math.min(99.9,Math.round(ratio*10)/10):100;
+    const status=r.gap>.005?'Short '+dailyMoney(r.gap):r.unknown?'Deadline unverified':r.completion?'Funded: '+r.completion:'Not fully funded';
+    const tone=r.gap>.005?'late':r.unknown?'unknown':'';
+    return '<tr class="vf-timeline-row"><th scope="row" class="vf-timeline-label"><strong>'+esc(r.name)+'</strong><small class="'+tone+'">'+esc(status)+'</small><small>'+esc(dailyMoney(r.saved))+' / '+esc(dailyMoney(r.target))+'</small><span class="vf-timeline-progress"><i style="width:'+pct+'%"></i><b>'+pct+'%</b></span></th>'+months.map((m,j)=>{
+      const amount=values[i][j],deadline=r.deadlines.includes(j)||(j===0&&r.deadlines.some(d=>Number.isFinite(d)&&d<0)),assigned=j===0?cents(r.assigned):0,planned=cents(r.allocations[j]);
+      const description=r.name+' · '+m.label+' · '+(j===0?'Assigned '+dailyMoney(assigned/100)+'; proposed '+dailyMoney(planned/100):dailyMoney(amount/100))+(deadline?' · funding deadline':'');
+      return '<td class="'+(deadline?'vf-deadline':'')+'" title="'+esc(description)+'"><span class="vf-timeline-chunk '+(amount?(tone==='late'?'late':tone==='unknown'?'unknown':'funding'):'empty')+'">'+(amount?money(amount):'—')+'</span>'+(j===0&&assigned&&planned?'<small class="vf-timeline-split">'+money(assigned)+' + '+money(planned)+'</small>':'')+(deadline?'<small class="vf-timeline-due">Due</small>':'')+'</td>';
+    }).join('')+'</tr>';
+  }).join('')+'</tbody>';
  }).join('');
- chart.onclick=event=>{const button=event.target.closest('[data-month]');if(!button)return;forecastMonthIndex=Number(button.dataset.month);chart.querySelectorAll('[data-month]').forEach(b=>b.setAttribute('aria-pressed',String(b===button)));renderForecastMonth(months[forecastMonthIndex]);};
- renderForecastMonth(months[forecastMonthIndex]);
+ const scroll=chart.scrollLeft;
+ chart.innerHTML='<table class="vf-timeline-table" aria-label="Horizontal financial forecast by goal and month">'+header+body+'</table>';
+ chart.scrollLeft=scroll;
+ chart.onclick=event=>{const button=event.target.closest('[data-month]');if(!button)return;forecastMonthIndex=Number(button.dataset.month);chart.querySelectorAll('[data-month]').forEach(b=>b.setAttribute('aria-pressed',String(b===button)));renderForecastMonth(months[forecastMonthIndex],forecastMonthIndex===0?rows.reduce((s,r)=>s+r.assigned,0):null);};
+ renderForecastMonth(months[forecastMonthIndex],forecastMonthIndex===0?rows.reduce((s,r)=>s+r.assigned,0):null);
  el('forecastCompletion').innerHTML=plan.goals.map(g=>'<div class="vf-month-row"><span>'+esc(g.name)+'</span><b class="vf-forecast-chip">'+esc(g.gap>.005?'! '+dailyMoney(g.gap)+' short':g.unknown?'Outside forecast':g.completion||'Not funded')+'</b></div>').join('');
 }
-function renderForecastMonth(m){
+function renderForecastMonth(m,assigned=null){
  if(!m){el('forecastMonth').textContent='No future months';return;}
  const metric=(label,n)=>'<div><small>'+esc(label)+'</small><b>'+esc(dailyMoney(n))+'</b></div>';
  const max=Math.max(1,...m.goals.map(g=>g.amount));
- el('forecastMonth').innerHTML='<div class="vf-chart-legend"><span><i class="vf-need"></i>Needs</span><span><i class="vf-want"></i>Wants</span></div><h3>'+esc(m.label)+' · '+(m.received?'Received salary':'Forecast')+'</h3><div class="vf-month-metrics">'+metric('Income',m.salary)+metric('Budget',m.budget)+metric('To goals',m.total)+(m.adjustment?metric('Adjustment',m.adjustment):'')+(m.surplusIn>.005?metric('Carry-in',m.surplusIn):'')+(m.unallocated>.005?metric('Carry-out',m.unallocated):'')+(m.deficit>.005?metric('Shortfall',m.deficit):'')+'</div><div class="vf-month-split">'+m.goals.filter(g=>g.amount>.005).map(g=>'<div><div class="vf-month-row"><span>'+esc(g.name)+(g.advance>.005?' <small>(incl. advance)</small>':'')+'</span><b>'+esc(dailyMoney(g.amount))+'</b></div><div class="vf-mini-track"><i style="width:'+Math.min(100,100*g.amount/max)+'%;background:'+(g.group==='Needs'?'#248e7d':'#8da6da')+'"></i></div></div>').join('')+'</div>';
+ el('forecastMonth').innerHTML='<div class="vf-chart-legend"><span><i class="vf-need"></i>Needs</span><span><i class="vf-want"></i>Wants</span></div><h3>'+esc(m.label)+' · '+(assigned!==null?'Current month':m.received?'Received salary':'Forecast')+'</h3><div class="vf-month-metrics">'+(assigned!==null?metric('Already assigned',assigned)+metric('Proposed allocation',m.total):metric('Income',m.salary)+metric('Budget',m.budget)+metric('To goals',m.total))+(m.adjustment?metric('Adjustment',m.adjustment):'')+(m.surplusIn>.005?metric('Carry-in',m.surplusIn):'')+(m.unallocated>.005?metric('Carry-out',m.unallocated):'')+(m.deficit>.005?metric('Shortfall',m.deficit):'')+'</div><div class="vf-month-split">'+m.goals.filter(g=>g.amount>.005).map(g=>'<div><div class="vf-month-row"><span>'+esc(g.name)+(g.advance>.005?' <small>(incl. advance)</small>':'')+'</span><b>'+esc(dailyMoney(g.amount))+'</b></div><div class="vf-mini-track"><i style="width:'+Math.min(100,100*g.amount/max)+'%;background:'+(g.group==='Needs'?'#248e7d':'#8da6da')+'"></i></div></div>').join('')+'</div>';
 }
